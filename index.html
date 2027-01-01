@@ -1,506 +1,968 @@
 <!DOCTYPE html>
 <html lang="zh-TW">
 <head>
-  <meta charset="UTF-8" />
-  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-  <title>M400 · Pre-Market Signal Bot</title>
-  <link rel="preconnect" href="https://fonts.googleapis.com" />
-  <link href="https://fonts.googleapis.com/css2?family=IBM+Plex+Mono:wght@400;700&display=swap" rel="stylesheet" />
-  <script src="https://unpkg.com/react@18/umd/react.development.js"></script>
-  <script src="https://unpkg.com/react-dom@18/umd/react-dom.development.js"></script>
-  <script src="https://unpkg.com/@babel/standalone/babel.min.js"></script>
-  <style>
-    *, *::before, *::after { box-sizing: border-box; margin: 0; padding: 0; }
-    html, body { background: #080A0C; color: #D8D4CC; font-family: 'IBM Plex Mono', monospace; }
-    ::-webkit-scrollbar { width: 4px; }
-    ::-webkit-scrollbar-track { background: #080A0C; }
-    ::-webkit-scrollbar-thumb { background: #2A2D36; border-radius: 2px; }
-    input::placeholder { color: #2A3040; }
-    input:focus { border-color: #C8A87C44 !important; }
-    button:hover { opacity: 0.85; }
-    button:disabled { cursor: not-allowed; }
-  </style>
-</head>
-<body>
-  <div id="root"></div>
-
-  <script type="text/babel">
-    const { useState, useRef, useEffect } = React;
-
-    const DEFAULT_STOCKS = [
-      "NVDA","AMD","AVGO","TSM","MU","MSFT","GOOGL","META","AMZN",
-      "ORCL","PLTR","ANET","DELL","COHR","MPWR","SMCI","CEG","BE","FN","CRWV"
-    ];
-
-    // ─── Style helpers ─────────────────────────────────────────
-    const css = {
-      topbar: {
-        background:"#0C0E12", borderBottom:"1px solid #1A1D24",
-        padding:"14px 24px", display:"flex", alignItems:"center",
-        gap:"12px", position:"sticky", top:0, zIndex:99,
-      },
-      body: { padding:"24px", maxWidth:"980px", margin:"0 auto" },
-      section: {
-        background:"#0D0F13", border:"1px solid #1A1D24",
-        borderRadius:"6px", marginBottom:"16px", overflow:"hidden",
-      },
-      sHead: {
-        background:"#111318", padding:"10px 18px", fontSize:"9px",
-        letterSpacing:"0.2em", color:"#4A5568",
-        borderBottom:"1px solid #1A1D24", display:"flex",
-        alignItems:"center", gap:"8px",
-      },
-      sBody: { padding:"18px" },
-      label: {
-        fontSize:"9px", color:"#4A5568",
-        letterSpacing:"0.15em", display:"block", marginBottom:"6px",
-      },
-      input: {
-        background:"#080A0C", border:"1px solid #1A1D24",
-        borderRadius:"4px", color:"#D8D4CC", fontSize:"12px",
-        padding:"9px 12px", width:"100%", fontFamily:"inherit", outline:"none",
-      },
-      hint: { fontSize:"9px", color:"#2A3040", marginTop:"7px" },
-    };
-
-    function btn(variant = "primary") {
-      return {
-        padding: variant === "primary" ? "10px 22px" : "9px 18px",
-        borderRadius:"4px",
-        border: variant === "primary" ? "none" : "1px solid #1A1D24",
-        background: variant === "primary" ? "#C8A87C" : "#111318",
-        color: variant === "primary" ? "#080A0C" : "#7A8090",
-        fontSize:"11px", fontWeight:700, fontFamily:"inherit",
-        letterSpacing:"0.08em", cursor:"pointer", transition:"all 0.15s",
-      };
-    }
-
-    function tag(active) {
-      return {
-        display:"inline-flex", alignItems:"center",
-        padding:"3px 8px", borderRadius:"3px",
-        border:`1px solid ${active ? "#C8A87C44" : "#1A1D24"}`,
-        background: active ? "#1A1610" : "transparent",
-        color: active ? "#C8A87C" : "#4A5568",
-        fontSize:"10px", cursor:"pointer", transition:"all 0.12s",
-        margin:"3px", fontFamily:"inherit",
-      };
-    }
-
-    // ─── Main App ───────────────────────────────────────────────
-    function App() {
-      const [apiKey,     setApiKey]     = useState(() => localStorage.getItem("m400_apikey") || "");
-      const [webhook,    setWebhook]    = useState(() => localStorage.getItem("m400_webhook") || "");
-      const [watchlist,  setWatchlist]  = useState([...DEFAULT_STOCKS]);
-      const [newTicker,  setNewTicker]  = useState("");
-      const [floor,      setFloor]      = useState("90");
-      const [status,     setStatus]     = useState("idle");
-      const [log,        setLog]        = useState([]);
-      const [preview,    setPreview]    = useState(null);
-      const logRef = useRef(null);
-
-      // 儲存到 localStorage
-      useEffect(() => { localStorage.setItem("m400_apikey", apiKey); }, [apiKey]);
-      useEffect(() => { localStorage.setItem("m400_webhook", webhook); }, [webhook]);
-
-      const addLog = (msg, type = "info") => {
-        setLog(prev => [...prev, { msg, type, ts: new Date().toLocaleTimeString("zh-TW") }]);
-        setTimeout(() => { if(logRef.current) logRef.current.scrollTop = 99999; }, 50);
-      };
-
-      const addTicker = () => {
-        const t = newTicker.trim().toUpperCase();
-        if (t && !watchlist.includes(t)) setWatchlist(p => [...p, t]);
-        setNewTicker("");
-      };
-
-      const removeTicker = t => setWatchlist(p => p.filter(x => x !== t));
-
-      // ── Prompt builder ────────────────────────────────────────
-      function buildPrompt() {
-        const date = new Date().toLocaleDateString("zh-TW", { year:"numeric", month:"2-digit", day:"2-digit" });
-        return `你是一個專業的美股 AI 產業鏈分析師，專注於 pre-market 交易信號。
-
-今天日期：${date}
-監控股票池：${watchlist.join(", ")}
-可信度門檻：${floor}%
-
-任務：
-1. 使用 web search 搜尋以上股票在過去 24 小時內的重要新聞、財報、分析師報告、異常量能、法人動態
-2. 僅保留可信度 ≥ ${floor}% 的信號
-3. 可信度評分標準：Bloomberg/Reuters/WSJ/CNBC/官方新聞稿/SEC 文件 = 高分；至少兩個獨立來源確認 +10%；社群媒體 -30%
-4. 大道至簡：寧可空白也不推低品質噪音
-
-輸出格式（嚴格 JSON，不加任何 markdown 或說明）：
-{
-  "date": "${date}",
-  "market_open": "21:30 台灣時間",
-  "signals": [
-    {
-      "direction": "BULL",
-      "ticker": "NVDA",
-      "headline": "核心事實一句話（中文，≤30字）",
-      "detail": "補充說明（中文，≤60字）",
-      "credibility": 95,
-      "source": "Bloomberg",
-      "impact": "HIGH"
-    }
-  ],
-  "macro_note": "今日總體環境一句話（中文，≤40字）",
-  "no_signal_reason": "若 signals 為空則填寫原因"
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover">
+<meta name="apple-mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
+<meta name="apple-mobile-web-app-title" content="M400">
+<meta name="mobile-web-app-capable" content="yes">
+<meta name="theme-color" content="#080C14">
+<title>M400</title>
+<script src="https://unpkg.com/vue@3/dist/vue.global.js"></script>
+<link href="https://fonts.googleapis.com/css2?family=Space+Grotesk:wght@300;400;500;600;700&family=IBM+Plex+Mono:wght@300;400;500;600&family=Noto+Sans+TC:wght@400;500;700&display=swap" rel="stylesheet">
+<script>
+(function(){
+  var cv=document.createElement('canvas');cv.width=512;cv.height=512;
+  var cx=cv.getContext('2d');
+  var g=cx.createLinearGradient(0,0,512,512);
+  g.addColorStop(0,'#0D1420');g.addColorStop(1,'#111827');
+  cx.fillStyle=g;cx.fillRect(0,0,512,512);
+  cx.fillStyle='rgba(212,168,83,0.15)';cx.beginPath();cx.arc(256,256,180,0,Math.PI*2);cx.fill();
+  cx.strokeStyle='rgba(212,168,83,0.4)';cx.lineWidth=8;cx.beginPath();cx.arc(256,256,180,0,Math.PI*2);cx.stroke();
+  cx.fillStyle='#D4A853';cx.font='500 280px "Space Grotesk",sans-serif';cx.textAlign='center';cx.textBaseline='middle';cx.fillText('M',262,272);
+  var ip=cv.toDataURL('image/png');
+  var il=document.createElement('link');il.rel='apple-touch-icon';il.href=ip;document.head.appendChild(il);
+  var mf={name:'M400 Strategy Terminal',short_name:'M400',display:'standalone',orientation:'portrait',background_color:'#080C14',theme_color:'#080C14',icons:[{src:ip,sizes:'512x512',type:'image/png',purpose:'any maskable'}]};
+  var ml=document.createElement('link');ml.rel='manifest';ml.href='data:application/manifest+json,'+encodeURIComponent(JSON.stringify(mf));document.head.appendChild(ml);
+})();
+</script>
+<style>
+:root{
+  --bg:#080C14;--bg1:#0D1220;--bg2:#111827;--bg3:#1A2235;--bg4:#1F2A40;
+  --line:rgba(255,255,255,0.06);--line2:rgba(255,255,255,0.12);
+  --gold:#D4A853;--gold2:rgba(212,168,83,0.10);
+  --green:#22C55E;--grn2:rgba(34,197,94,0.10);
+  --red:#EF4444;--red2:rgba(239,68,68,0.10);
+  --blue:#60A5FA;--blue2:rgba(96,165,250,0.10);
+  --txt:#E2E8F0;--mid:#94A3B8;--dim:#475569;--pale:#334155;
+  --mono:'IBM Plex Mono',monospace;--ui:'Space Grotesk','Noto Sans TC',sans-serif;
 }
+[v-cloak]{display:none!important}
+*{box-sizing:border-box;margin:0;padding:0;-webkit-tap-highlight-color:transparent}
+body{font-family:var(--ui);background:var(--bg);color:var(--txt);min-height:100vh;padding-bottom:calc(56px + env(safe-area-inset-bottom))}
+body::before{content:'';position:fixed;inset:0;pointer-events:none;z-index:0;background:radial-gradient(ellipse 60% 40% at 80% 10%,rgba(212,168,83,.04) 0%,transparent 55%),radial-gradient(ellipse 40% 50% at 10% 80%,rgba(96,165,250,.03) 0%,transparent 50%)}
+.mono{font-family:var(--mono)}
+.g{color:var(--green)}.r{color:var(--red)}.gd{color:var(--gold)}.b{color:var(--blue)}
 
-只輸出 JSON，不要其他文字。`;
-      }
+.topbar-safe{padding-top:env(safe-area-inset-top)}
+.sidebar-safe{padding-top:calc(env(safe-area-inset-top) + 24px)}
+.sidebar{position:fixed;left:0;top:0;width:260px;height:100%;background:var(--bg1);border-right:1px solid var(--line);transform:translateX(-100%);transition:transform .28s cubic-bezier(.4,0,.2,1);z-index:300;display:flex;flex-direction:column;overflow-y:auto;overflow-x:hidden}
+.sidebar::-webkit-scrollbar{display:none}
+.sidebar.open{transform:translateX(0)}
+@media(min-width:1024px){.sidebar{position:sticky;top:0;height:100vh;transform:none;flex-shrink:0}}
+.ov{position:fixed;inset:0;background:rgba(0,0,0,.7);z-index:200;backdrop-filter:blur(6px)}
 
-      // ── Generate ──────────────────────────────────────────────
-      async function generate() {
-        if (!apiKey) { alert("請先填入 Anthropic API Key"); return; }
-        setStatus("generating");
-        setLog([]);
-        setPreview(null);
-        addLog("⚡ 初始化 AI 分析引擎...", "info");
-        addLog(`📋 監控股票池：${watchlist.length} 支  可信度門檻：${floor}%`, "info");
+.ni{display:flex;align-items:center;gap:9px;padding:9px 14px;border-radius:8px;font-size:13px;font-weight:500;color:var(--dim);width:100%;text-align:left;border:1px solid transparent;transition:all .15s;cursor:pointer;font-family:var(--ui);background:none}
+.ni:hover{color:var(--txt);background:rgba(255,255,255,.04)}
+.ni.a1{color:var(--green);background:var(--grn2);border-color:rgba(34,197,94,.18)}
+.ni.a2{color:var(--blue);background:var(--blue2);border-color:rgba(96,165,250,.18)}
+.ni.a3{color:var(--gold);background:var(--gold2);border-color:rgba(212,168,83,.2)}
+.ni.a4{color:var(--mid);background:rgba(148,163,184,.06);border-color:rgba(148,163,184,.14)}
+.slbl{font-size:9px;font-weight:600;letter-spacing:.2em;text-transform:uppercase;color:var(--pale);padding:0 14px;margin-bottom:6px;font-family:var(--mono)}
 
-        try {
-          addLog("🔍 啟動 Web Search，掃描過去 24H 新聞...", "info");
+.card{background:var(--bg2);border:1px solid var(--line);border-radius:16px}
+.ixtile{background:var(--bg2);border:1px solid var(--line);border-radius:12px;padding:12px;position:relative;overflow:hidden}
+.ixtile::before{content:'';position:absolute;top:0;left:0;right:0;height:2px;background:var(--line)}
+.ixtile.up::before{background:linear-gradient(90deg,transparent,var(--green),transparent)}
+.ixtile.dn::before{background:linear-gradient(90deg,transparent,var(--red),transparent)}
 
-          const res = await fetch("https://api.anthropic.com/v1/messages", {
-            method: "POST",
-            headers: {
-              "Content-Type": "application/json",
-              "x-api-key": apiKey,
-              "anthropic-version": "2023-06-01",
-              "anthropic-dangerous-direct-browser-access": "true",
-            },
-            body: JSON.stringify({
-              model: "claude-sonnet-4-20250514",
-              max_tokens: 1000,
-              tools: [{ type: "web_search_20250305", name: "web_search" }],
-              messages: [{ role: "user", content: buildPrompt() }],
-            }),
-          });
+.pc{background:var(--bg2);border:1px solid var(--line);border-radius:16px;padding:20px;transition:border-color .3s,box-shadow .3s}
+@keyframes breathe{0%,100%{box-shadow:0 0 0 0 rgba(34,197,94,.25)}50%{box-shadow:0 0 0 8px rgba(34,197,94,0)}}
+.pc.alert-tp{border-color:rgba(34,197,94,.4);animation:breathe 3s ease infinite}
+.pc.alert-sl{border-color:rgba(239,68,68,.4)}
 
-          const data = await res.json();
-          if (data.error) throw new Error(data.error.message);
+.stat{background:var(--bg3);border:1px solid var(--line);border-radius:10px;padding:10px 12px}
+.stat-lbl{font-size:8px;font-weight:600;letter-spacing:.15em;text-transform:uppercase;color:var(--dim);margin-bottom:4px;font-family:var(--mono)}
+.bar{height:2px;border-radius:99px;background:rgba(255,255,255,.06);overflow:hidden}
+.bar-f{height:100%;border-radius:99px;transition:width .8s ease}
+.av{width:40px;height:40px;border-radius:10px;flex-shrink:0;display:flex;align-items:center;justify-content:center;font-family:var(--mono);font-size:13px;font-weight:600;color:var(--gold);background:var(--gold2);border:1px solid rgba(212,168,83,.18)}
+.badge{font-size:9px;font-weight:600;letter-spacing:.08em;padding:3px 9px;border-radius:6px;text-transform:uppercase;font-family:var(--mono)}
+.alert-pill{display:inline-flex;align-items:center;gap:4px;font-family:var(--mono);font-size:9px;font-weight:600;padding:3px 8px;border-radius:6px;letter-spacing:.06em}
+.alert-pill.tp{color:var(--green);background:var(--grn2);border:1px solid rgba(34,197,94,.22)}
+.alert-pill.sl{color:var(--red);background:var(--red2);border:1px solid rgba(239,68,68,.22)}
+.sort-tab{padding:5px 12px;border-radius:6px;font-size:10px;font-weight:600;transition:all .15s;color:var(--dim);background:rgba(255,255,255,.04);border:1px solid transparent;cursor:pointer;font-family:var(--mono);flex-shrink:0}
+.sort-tab.on{background:var(--bg4);color:var(--txt);border-color:var(--line2)}
 
-          const searchCount = (data.content || []).filter(b => b.type === "tool_use").length;
-          if (searchCount > 0) addLog(`✅ 完成 ${searchCount} 次網路搜尋`, "success");
+.inp{background:var(--bg3);border:1px solid var(--line2);border-radius:10px;padding:11px 14px;color:var(--txt);outline:none;width:100%;font-size:14px;font-family:var(--mono);transition:border-color .2s,box-shadow .2s}
+.inp:focus{border-color:var(--gold);box-shadow:0 0 0 3px rgba(212,168,83,.1)}
+.inp::placeholder{color:var(--pale)}
+.inp.error{border-color:var(--red);box-shadow:0 0 0 3px rgba(239,68,68,.1)}
+.inp-sm{padding:8px 12px;font-size:13px;border-radius:8px}
+.err-msg{font-family:var(--mono);font-size:10px;color:var(--red);margin-top:4px}
 
-          addLog("🧠 AI 分析信號可信度...", "info");
+.btn-gold{background:var(--gold);color:#0D0800;font-weight:700;font-size:13px;padding:10px 20px;border-radius:10px;transition:opacity .15s;cursor:pointer;display:inline-flex;align-items:center;gap:6px;font-family:var(--ui);border:none}
+.btn-gold:hover{opacity:.88}
+.btn-ghost{background:rgba(255,255,255,.05);border:1px solid var(--line);color:var(--mid);font-weight:500;font-size:12px;padding:9px;border-radius:10px;transition:all .15s;cursor:pointer;font-family:var(--ui)}
+.btn-ghost:hover{color:var(--txt);border-color:var(--line2)}
+.btn-add{background:var(--grn2);color:var(--green);border:1px solid rgba(34,197,94,.2);font-weight:600;font-size:12px;padding:9px;border-radius:10px;transition:all .15s;cursor:pointer;font-family:var(--ui)}
+.btn-add:hover{background:var(--green);color:#000}
+.btn-exit{background:var(--red2);color:var(--red);border:1px solid rgba(239,68,68,.2);font-weight:600;font-size:12px;padding:9px;border-radius:10px;transition:all .15s;cursor:pointer;font-family:var(--ui)}
+.btn-exit:hover{background:var(--red);color:#fff}
+.btn-del{background:var(--red2);color:var(--red);border:1px solid rgba(239,68,68,.2);font-weight:600;font-size:12px;padding:11px;border-radius:10px;transition:all .15s;cursor:pointer;width:100%;font-family:var(--ui)}
+.btn-del:hover{background:var(--red);color:#fff}
 
-          const text = (data.content || [])
-            .filter(b => b.type === "text")
-            .map(b => b.text)
-            .join("")
-            .replace(/```json|```/g, "")
-            .trim();
+.lot-row{display:flex;align-items:center;justify-content:space-between;padding:7px 11px;background:var(--bg3);border-radius:8px;border:1px solid var(--line);margin-bottom:5px}
+.backup-banner{background:rgba(212,168,83,.07);border:1px solid rgba(212,168,83,.22);border-radius:12px;padding:11px 16px;display:flex;align-items:center;justify-content:space-between;gap:12px;margin-bottom:20px}
 
-          let report;
-          try {
-            report = JSON.parse(text);
-          } catch {
-            const m = text.match(/\{[\s\S]*\}/);
-            if (!m) throw new Error("無法解析 AI 回應，請重試");
-            report = JSON.parse(m[0]);
-          }
+.modal-bg{position:fixed;inset:0;z-index:500;display:flex;align-items:flex-end;background:rgba(0,0,0,.8);backdrop-filter:blur(16px)}
+@media(min-width:640px){.modal-bg{align-items:center;padding:16px}}
+.modal-box{background:var(--bg1);border:1px solid var(--line2);border-radius:20px 20px 0 0;padding:24px;width:100%;max-width:440px;box-shadow:0 -24px 80px rgba(0,0,0,.6);max-height:92vh;overflow-y:auto;padding-bottom:calc(24px + env(safe-area-inset-bottom))}
+.modal-box::-webkit-scrollbar{display:none}
+@media(min-width:640px){.modal-box{border-radius:20px;margin:auto;padding-bottom:24px}}
 
-          const f = parseInt(floor);
-          report.signals = (report.signals || []).filter(s => (s.credibility || 0) >= f);
+.tc{position:fixed;top:calc(16px + env(safe-area-inset-top));right:16px;z-index:9999;display:flex;flex-direction:column;gap:6px;max-width:280px}
+@keyframes tIn{from{opacity:0;transform:translateY(-8px)}to{opacity:1;transform:none}}
+@keyframes tOut{from{opacity:1;transform:none}to{opacity:0;transform:translateY(-8px)}}
+.toast{background:var(--bg2);border-radius:10px;padding:10px 14px;font-size:12px;font-weight:600;animation:tIn .22s ease;box-shadow:0 8px 32px rgba(0,0,0,.5);font-family:var(--ui);border-left:3px solid}
+.toast.success{color:var(--green);border-color:var(--green)}
+.toast.warn{color:var(--red);border-color:var(--red)}
+.toast.info{color:var(--gold);border-color:var(--gold)}
+.toast.out{animation:tOut .22s ease forwards}
 
-          addLog(`📊 發現 ${report.signals.length} 個高可信度信號`, "success");
-          setPreview(buildDiscordPayload(report));
-          addLog("✅ 報告生成完成，可預覽後發送", "success");
-          setStatus("ready");
+.bbar{position:fixed;bottom:0;left:0;right:0;background:rgba(8,12,20,.97);border-top:1px solid rgba(212,168,83,.1);padding:9px 20px;padding-bottom:calc(9px + env(safe-area-inset-bottom));text-align:center;z-index:100}
 
-        } catch(err) {
-          addLog(`❌ 錯誤：${err.message}`, "error");
-          setStatus("error");
-        }
-      }
+@keyframes rise{from{opacity:0;transform:translateY(10px)}to{opacity:1;transform:none}}
+.r1{animation:rise .35s 0s ease both}.r2{animation:rise .35s .06s ease both}.r3{animation:rise .35s .12s ease both}.r4{animation:rise .35s .18s ease both}
+@keyframes sp{to{transform:rotate(360deg)}}.spin{animation:sp 1s linear infinite}
+.nsb::-webkit-scrollbar{display:none}.nsb{scrollbar-width:none}
+.dv{height:1px;background:var(--line);margin:16px 0}
+.pg-title{font-family:var(--ui);font-size:clamp(1.6rem,5vw,2.2rem);font-weight:700;letter-spacing:-.02em;color:var(--txt);line-height:1}
+.pg-sub{font-family:var(--mono);font-size:11px;color:var(--dim);margin-top:6px}
+.hrow{background:var(--bg2);border:1px solid var(--line);border-radius:12px;padding:14px 16px;display:flex;justify-content:space-between;align-items:center;transition:border-color .15s}
+.hrow:hover{border-color:var(--line2)}
+.sdot{width:5px;height:5px;border-radius:99px;flex-shrink:0}
+.sdot.on{background:var(--green);box-shadow:0 0 5px var(--green)}.sdot.off{background:var(--red)}
 
-      // ── Build Discord payload ─────────────────────────────────
-      function buildDiscordPayload(report) {
-        const DIR = {
-          BULL:  { emoji:"🟢", label:"看漲", color: 0x8AB4A0 },
-          BEAR:  { emoji:"🔴", label:"看跌", color: 0xC86060 },
-          WATCH: { emoji:"🟡", label:"注意", color: 0xE8D080 },
-        };
+/* 年度 / 月度 */
+.ychip{padding:7px 16px;border-radius:8px;font-family:var(--mono);font-size:12px;font-weight:600;color:var(--dim);background:rgba(255,255,255,.04);border:1px solid transparent;cursor:pointer;flex-shrink:0}
+.ychip.on{background:var(--gold2);color:var(--gold);border-color:rgba(212,168,83,.3)}
+.mgrid{display:grid;grid-template-columns:repeat(6,1fr);gap:6px}
+.mcell{background:var(--bg3);border:1px solid var(--line);border-radius:10px;padding:8px 2px 6px;cursor:pointer;text-align:center;transition:all .15s}
+.mcell.on{border-color:var(--gold);background:var(--bg4)}
+.mcell.empty{opacity:.5}
+.mbar-area{position:relative;height:48px}
+.mzero{position:absolute;left:4px;right:4px;top:24px;height:1px;background:rgba(255,255,255,.1)}
+.mbar{position:absolute;left:50%;width:14px;margin-left:-7px;border-radius:3px}
+.mlbl{font-family:var(--mono);font-size:9px;color:var(--dim);margin-top:2px}
+.mval{font-family:var(--mono);font-size:10px;font-weight:600;margin-top:1px}
+.yrow{display:flex;align-items:center;justify-content:space-between;padding:13px 18px;border-bottom:1px solid var(--line);cursor:pointer;transition:background .15s}
+.yrow:last-child{border-bottom:none}
+.yrow:hover{background:rgba(255,255,255,.03)}
+.yrow.on{background:var(--gold2)}
 
-        const signals = report.signals || [];
-        const highCount = signals.filter(s => s.impact === "HIGH").length;
-        const now = new Date().toLocaleTimeString("zh-TW", { hour:"2-digit", minute:"2-digit" });
+/* TSLA */
+.rng{position:relative;height:10px;border-radius:99px;background:linear-gradient(90deg,rgba(96,165,250,.35),rgba(212,168,83,.3),rgba(239,68,68,.35));margin:30px 0 8px}
+.rng-day{position:relative;height:6px;border-radius:99px;background:rgba(255,255,255,.08);margin:24px 0 6px}
+.rng-tick{position:absolute;top:-3px;bottom:-3px;width:1px;background:rgba(255,255,255,.25)}
+.rng-now{position:absolute;top:50%;width:16px;height:16px;margin:-8px 0 0 -8px;border-radius:99px;background:var(--bg);border:3px solid var(--gold);z-index:3}
+.rng-cost{position:absolute;top:50%;width:10px;height:10px;margin:-5px 0 0 -5px;background:var(--blue);transform:rotate(45deg);z-index:2}
+.rng-lbl{position:absolute;bottom:18px;font-family:var(--mono);font-size:10px;font-weight:600;color:var(--gold);white-space:nowrap}
+.lvrow{display:flex;align-items:center;gap:10px;padding:11px 16px;border-bottom:1px solid var(--line)}
+.lvrow:last-child{border-bottom:none}
+.lvrow.now{background:var(--gold2);border-top:1px solid rgba(212,168,83,.3);border-bottom:1px solid rgba(212,168,83,.3)}
+.lvtag{font-family:var(--mono);font-size:8px;font-weight:700;letter-spacing:.08em;padding:2px 7px;border-radius:5px;flex-shrink:0}
+.seg{display:flex;background:var(--bg3);border:1px solid var(--line2);border-radius:10px;padding:3px;gap:3px}
+.seg-btn{flex:1;padding:8px;border-radius:7px;font-size:12px;font-weight:600;cursor:pointer;color:var(--dim);border:none;background:none;text-align:center;font-family:var(--ui)}
+.seg-btn.on{background:var(--bg4);color:var(--txt)}
+.retchip{background:var(--bg3);border:1px solid var(--line);border-radius:10px;padding:9px 6px;text-align:center}
 
-        const embeds = [{
-          color: 0xC8A87C,
-          author: { name: "M400 · AI 產業鏈美股情報" },
-          title: `📡  ${report.date || "—"}  Pre-Market Signal Report`,
-          description: [
-            `> **總體環境：** ${report.macro_note || "—"}`,
-            "",
-            `\`生成時間 ${now}\`  \`信號數量 ${signals.length}\`  \`高影響 ${highCount}\`  \`可信度門檻 ${floor}%+\``,
-          ].join("\n"),
-          footer: { text: "Powered by Claude + Web Search · M400 Signal Bot" },
-          timestamp: new Date().toISOString(),
-        }];
+@media(min-width:1024px){.lg-row{flex-direction:row!important}}
+.mob{display:flex}@media(min-width:1024px){.mob{display:none!important}}
+.desk{display:none}@media(min-width:1024px){.desk{display:flex!important}}
+@media(min-width:1024px){.main-pad{padding:36px!important}}
+</style>
+</head>
 
-        if (signals.length === 0) {
-          embeds.push({
-            color: 0x4A5568,
-            title: "⚪ 今日無高可信度信號",
-            description: report.no_signal_reason
-              ? `原因：${report.no_signal_reason}\n\n保持觀望，等待更清晰的信號。`
-              : "今日未發現達到可信度門檻的交易信號。保持觀望。",
-          });
-        } else {
-          signals.forEach(s => {
-            const d = DIR[s.direction] || { emoji:"⚪", label:s.direction, color:0x4A5568 };
-            embeds.push({
-              color: d.color,
-              title: `$${s.ticker}`,
-              description: [
-                `${d.emoji} **${d.label}**   可信度 \`${s.credibility}%\`   ${s.impact === "HIGH" ? "🔥 **HIGH IMPACT**" : ""}`,
-                "",
-                `**${s.headline}**`,
-                s.detail ? `\n${s.detail}` : "",
-                s.price_context ? `\n📍 ${s.price_context}` : "",
-                "",
-                `\`來源：${s.source}\``,
-              ].filter(Boolean).join("\n"),
-            });
-          });
-        }
+<body>
+<div id="app" v-cloak style="position:relative;z-index:1;display:flex;flex-direction:column;min-height:100vh" class="lg-row">
 
-        return { username: "M400 Signal Bot", embeds };
-      }
+  <div class="tc">
+    <div v-for="t in toasts" :key="t.id" :class="['toast',t.type||'info',t.out?'out':'']">{{ t.msg }}</div>
+  </div>
 
-      // ── Send to Discord ───────────────────────────────────────
-      async function sendToDiscord() {
-        if (!webhook || !preview) return;
-        setStatus("sending");
-        addLog("📤 發送至 Discord...", "info");
+  <!-- MOBILE TOPBAR -->
+  <header class="mob topbar-safe" style="position:sticky;top:0;z-index:50;align-items:center;justify-content:space-between;padding-left:18px;padding-right:18px;padding-bottom:12px;background:rgba(8,12,20,.97);border-bottom:1px solid var(--line);backdrop-filter:blur(12px)">
+    <div style="display:flex;align-items:center;gap:12px">
+      <div style="width:30px;height:30px;background:var(--gold);border-radius:8px;display:flex;align-items:center;justify-content:center"><span style="font-family:var(--mono);font-weight:700;font-size:14px;color:#0D0800">M</span></div>
+      <div>
+        <div style="font-family:var(--mono);font-weight:700;font-size:14px;color:var(--txt);letter-spacing:.06em">M400</div>
+        <div style="font-family:var(--mono);font-size:8px;color:var(--dim);letter-spacing:.12em;margin-top:1px">STRATEGY TERMINAL</div>
+      </div>
+    </div>
+    <button @click="menuOpen=true" style="padding:6px;color:var(--mid);background:none;border:none;cursor:pointer">
+      <svg width="18" height="14" fill="none" stroke="currentColor" stroke-width="1.8" viewBox="0 0 18 14"><line x1="0" y1="1" x2="18" y2="1"/><line x1="0" y1="7" x2="18" y2="7"/><line x1="3" y1="13" x2="18" y2="13"/></svg>
+    </button>
+  </header>
 
-        try {
-          const res = await fetch(webhook, {
-            method: "POST",
-            headers: { "Content-Type": "application/json" },
-            body: JSON.stringify(preview),
-          });
-          if (res.ok) {
-            addLog("✅ 成功發送至 Discord！", "success");
-            setStatus("done");
-          } else {
-            throw new Error(`HTTP ${res.status}`);
-          }
-        } catch(err) {
-          addLog(`❌ Discord 發送失敗：${err.message}`, "error");
-          setStatus("error");
-        }
-      }
+  <div v-if="menuOpen" @click="menuOpen=false" class="ov mob"></div>
 
-      const isGenerating = status === "generating";
-      const isReady = status === "ready" || status === "done";
+  <!-- SIDEBAR -->
+  <aside :class="['sidebar',menuOpen?'open':'']">
+    <div class="sidebar-safe" style="padding:0 18px 24px;display:flex;flex-direction:column;min-height:100%">
+      <div class="desk" style="align-items:center;gap:12px;margin-bottom:28px;padding-top:28px">
+        <div style="width:38px;height:38px;background:var(--gold);border-radius:10px;display:flex;align-items:center;justify-content:center;flex-shrink:0"><span style="font-family:var(--mono);font-weight:700;font-size:18px;color:#0D0800">M</span></div>
+        <div>
+          <div style="font-family:var(--mono);font-weight:700;font-size:17px;color:var(--txt);letter-spacing:.06em">M400</div>
+          <div style="font-family:var(--mono);font-size:8px;color:var(--dim);letter-spacing:.14em;margin-top:2px">STRATEGY TERMINAL</div>
+        </div>
+      </div>
 
-      return (
-        <div style={{ minHeight:"100vh", background:"#080A0C", color:"#D8D4CC", fontFamily:"'IBM Plex Mono', monospace" }}>
+      <div>
+        <div class="slbl">主選單</div>
+        <div style="display:flex;flex-direction:column;gap:2px">
+          <button @click="go('open')" :class="['ni',tab==='open'?'a1':'']"><svg width="13" height="13" fill="none" stroke="currentColor" stroke-width="1.8" viewBox="0 0 24 24"><rect x="3" y="3" width="7" height="7" rx="1.5"/><rect x="14" y="3" width="7" height="7" rx="1.5"/><rect x="3" y="14" width="7" height="7" rx="1.5"/><rect x="14" y="14" width="7" height="7" rx="1.5"/></svg>在庫倉位</button>
+          <button @click="go('history')" :class="['ni',tab==='history'?'a2':'']"><svg width="13" height="13" fill="none" stroke="currentColor" stroke-width="1.8" viewBox="0 0 24 24"><line x1="18" y1="20" x2="18" y2="10"/><line x1="12" y1="20" x2="12" y2="4"/><line x1="6" y1="20" x2="6" y2="14"/></svg>獲利分析</button>
+          <button @click="go('tsla')" :class="['ni',tab==='tsla'?'a3':'']"><svg width="13" height="13" fill="none" stroke="currentColor" stroke-width="1.8" viewBox="0 0 24 24"><polyline points="3 17 9 11 13 15 21 6"/><line x1="3" y1="21" x2="21" y2="21"/></svg>TSLA 區間分析</button>
+          <button @click="go('settings')" :class="['ni',tab==='settings'?'a4':'']"><svg width="13" height="13" fill="none" stroke="currentColor" stroke-width="1.8" viewBox="0 0 24 24"><circle cx="12" cy="12" r="3"/><path d="M19.07 4.93a10 10 0 010 14.14M4.93 19.07a10 10 0 010-14.14"/></svg>API 設定</button>
+        </div>
+      </div>
+      <div class="dv"></div>
+      <div>
+        <div class="slbl">數據管理</div>
+        <div style="display:flex;flex-direction:column;gap:2px">
+          <button @click="exportData" class="ni"><svg width="13" height="13" fill="none" stroke="currentColor" stroke-width="1.8" viewBox="0 0 24 24"><path d="M21 15v4a2 2 0 01-2 2H5a2 2 0 01-2-2v-4"/><polyline points="17 8 12 3 7 8"/><line x1="12" y1="3" x2="12" y2="15"/></svg>導出備份</button>
+          <button @click="$refs.fi.click()" class="ni"><svg width="13" height="13" fill="none" stroke="currentColor" stroke-width="1.8" viewBox="0 0 24 24"><path d="M21 15v4a2 2 0 01-2 2H5a2 2 0 01-2-2v-4"/><polyline points="7 10 12 15 17 10"/><line x1="12" y1="15" x2="12" y2="3"/></svg>導入備份</button>
+          <input type="file" ref="fi" @change="importData" style="display:none" accept=".json">
+          <button @click="clearAll" class="ni" style="color:var(--red)"><svg width="13" height="13" fill="none" stroke="currentColor" stroke-width="1.8" viewBox="0 0 24 24"><polyline points="3 6 5 6 21 6"/><path d="M19 6l-1 14a2 2 0 01-2 2H8a2 2 0 01-2-2L5 6"/></svg>清空紀錄</button>
+        </div>
+      </div>
 
-          {/* Topbar */}
-          <div style={css.topbar}>
-            <div style={{ width:8, height:8, borderRadius:"50%", background:"#C8A87C" }} />
-            <div style={{ width:8, height:8, borderRadius:"50%", background:"#4A5568" }} />
-            <div style={{ width:8, height:8, borderRadius:"50%", background:"#4A5568" }} />
-            <span style={{ fontSize:"13px", fontWeight:700, color:"#C8A87C", letterSpacing:"0.12em" }}>
-              M400 · PRE-MARKET SIGNAL BOT
-            </span>
-            <span style={{ fontSize:"9px", color:"#3A4050", letterSpacing:"0.2em", marginLeft:"auto" }}>
-              AI 產業鏈美股情報 → Discord
-            </span>
+      <div style="margin-top:auto;padding-top:20px">
+        <div style="background:var(--bg3);border:1px solid var(--line);border-radius:12px;padding:14px">
+          <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:5px">
+            <span style="font-family:var(--mono);font-size:9px;color:var(--dim);letter-spacing:.12em">SYSTEM</span>
+            <div style="display:flex;align-items:center;gap:5px">
+              <div :class="['sdot',apiKey?'on':'off']"></div>
+              <span style="font-family:var(--mono);font-size:9px;font-weight:600" :class="apiKey?'g':'r'">{{ apiKey?'LIVE':'OFFLINE' }}</span>
+            </div>
           </div>
+          <div style="font-family:var(--mono);font-size:9px;color:var(--dim);margin-bottom:10px">備份：{{ lastBackupDisplay }}</div>
+          <div class="bar" style="margin-bottom:12px"><div class="bar-f" :style="{width:storageUsage+'%',background:'var(--gold)'}"></div></div>
+          <button @click="fetchAll" :disabled="!apiKey||fetching" style="width:100%;background:var(--gold2);border:1px solid rgba(212,168,83,.2);border-radius:8px;padding:8px;color:var(--gold);font-size:11px;font-weight:600;display:flex;justify-content:center;align-items:center;gap:5px;cursor:pointer;font-family:var(--ui)" :style="(!apiKey||fetching)?'opacity:.3;cursor:not-allowed;pointer-events:none':''">
+            <svg :class="fetching?'spin':''" width="10" height="10" fill="none" stroke="currentColor" stroke-width="2.5" viewBox="0 0 24 24"><path d="M4 4v5h.582m15.356 2A8.001 8.001 0 004.582 9m0 0H9m11 11v-5h-.581m0 0a8.003 8.003 0 01-15.357-2m15.357 2H15"/></svg>
+            同步數據
+          </button>
+        </div>
+      </div>
+    </div>
+  </aside>
 
-          <div style={css.body}>
+  <!-- MAIN -->
+  <main style="flex:1;padding:18px;overflow-y:auto;position:relative;z-index:1" class="main-pad">
+    <div style="max-width:900px;margin:0 auto">
 
-            {/* ── Config Row ── */}
-            <div style={{ display:"grid", gridTemplateColumns:"1fr 1fr", gap:"16px" }}>
+      <div v-if="showBackupReminder" class="r1 backup-banner">
+        <div style="display:flex;align-items:center;gap:10px">
+          <span style="font-size:15px">💾</span>
+          <div><div style="font-size:12px;font-weight:600;color:var(--gold)">已超過 7 天未備份</div><div style="font-family:var(--mono);font-size:10px;color:var(--dim);margin-top:1px">{{ lastBackupDisplay }}</div></div>
+        </div>
+        <button @click="exportData" style="background:var(--gold);color:#0D0800;border:none;border-radius:8px;padding:7px 13px;font-size:12px;font-weight:700;cursor:pointer;flex-shrink:0;font-family:var(--ui)">立即備份</button>
+      </div>
 
-              {/* API Key */}
-              <div style={css.section}>
-                <div style={css.sHead}>⚙ ANTHROPIC API KEY</div>
-                <div style={css.sBody}>
-                  <label style={css.label}>API KEY（儲存於本機，不會上傳）</label>
-                  <input
-                    style={css.input}
-                    type="password"
-                    placeholder="sk-ant-api03-..."
-                    value={apiKey}
-                    onChange={e => setApiKey(e.target.value)}
-                  />
-                  <div style={css.hint}>
-                    取得：console.anthropic.com → API Keys → Create Key
-                  </div>
+      <!-- INDEX TILES -->
+      <div v-if="tab!=='settings'" class="r1" style="display:grid;grid-template-columns:repeat(4,1fr);gap:8px;margin-bottom:24px">
+        <div v-for="ix in indices" :key="ix.symbol" :class="['ixtile',ix.change===null?'':(ix.change>=0?'up':'dn')]">
+          <div style="font-family:var(--mono);font-size:7px;color:var(--dim);letter-spacing:.12em;text-transform:uppercase;margin-bottom:8px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap">{{ ix.name }}</div>
+          <div style="font-family:var(--mono);font-size:15px;font-weight:500;color:var(--txt);line-height:1">{{ ix.price?ix.price.toFixed(2):'—' }}</div>
+          <div style="font-family:var(--mono);font-size:9px;margin-top:5px;font-weight:500" :class="(ix.change||0)>=0?'g':'r'">{{ ix.change!==null?sgn(ix.change,2)+'%':'—' }}</div>
+        </div>
+      </div>
+
+      <!-- ═══ 在庫倉位 ═══ -->
+      <section v-if="tab==='open'">
+        <div class="r1" style="display:flex;justify-content:space-between;align-items:flex-end;margin-bottom:16px">
+          <div>
+            <div class="pg-title">在庫倉位</div>
+            <div class="pg-sub">{{ openPos.length }} positions · <span style="color:var(--mid)">${{ fmt(totalValue) }}</span></div>
+          </div>
+          <button @click="openEntryModal()" class="btn-gold"><svg width="11" height="11" fill="none" stroke="currentColor" stroke-width="2.5" viewBox="0 0 24 24"><path d="M12 5v14M5 12h14"/></svg>新增持倉</button>
+        </div>
+        <div v-if="openPos.length>1" class="r2 nsb" style="display:flex;gap:5px;overflow-x:auto;padding-bottom:8px;margin-bottom:14px">
+          <button v-for="s in sortOptions" :key="s.key" @click="sortBy=s.key" :class="['sort-tab',sortBy===s.key?'on':'']">{{ s.label }}</button>
+        </div>
+        <div v-if="openPos.length===0" class="r2 card" style="padding:56px 20px;text-align:center">
+          <div style="font-size:22px;margin-bottom:12px;opacity:.3">📊</div>
+          <div style="font-size:16px;font-weight:600;color:var(--mid)">尚無持倉標的</div>
+          <div style="font-size:12px;color:var(--dim);margin-top:5px;font-family:var(--mono)">點擊「新增持倉」開始記錄</div>
+        </div>
+        <div style="display:grid;grid-template-columns:repeat(auto-fill,minmax(280px,1fr));gap:12px">
+          <div v-for="(p,i) in sortedPos" :key="p.id" :class="['pc r2',alertClass(p)]" :style="'animation-delay:'+(i*.05)+'s'">
+            <div style="display:flex;gap:6px;justify-content:flex-end;margin-bottom:10px;flex-wrap:wrap;min-height:22px">
+              <span v-if="isTpTriggered(p)" class="alert-pill tp">▲ TP ${{ p.tp }}</span>
+              <span v-else-if="p.tp" class="alert-pill tp">TP ${{ p.tp }}</span>
+              <span v-if="isSlTriggered(p)" class="alert-pill sl">▼ SL ${{ p.sl }}</span>
+              <span v-else-if="p.sl" class="alert-pill sl">SL ${{ p.sl }}</span>
+            </div>
+            <div style="display:flex;justify-content:space-between;align-items:flex-start;margin-bottom:14px">
+              <div style="display:flex;align-items:center;gap:10px">
+                <div class="av">{{ p.ticker.substring(0,2) }}</div>
+                <div>
+                  <div style="font-family:var(--mono);font-size:18px;font-weight:600;color:var(--txt);line-height:1;letter-spacing:.02em">{{ p.ticker }}</div>
+                  <div style="font-family:var(--mono);font-size:9px;color:var(--dim);margin-top:3px">{{ totalQty(p).toLocaleString() }} shs<span v-if="p.lots&&p.lots.length>1" style="margin-left:5px;background:var(--gold2);color:var(--gold);border-radius:4px;padding:1px 5px;font-size:8px">{{ p.lots.length }} lots</span></div>
                 </div>
               </div>
-
-              {/* Webhook */}
-              <div style={css.section}>
-                <div style={css.sHead}>⚙ DISCORD WEBHOOK</div>
-                <div style={css.sBody}>
-                  <label style={css.label}>WEBHOOK URL</label>
-                  <input
-                    style={css.input}
-                    type="password"
-                    placeholder="https://discord.com/api/webhooks/..."
-                    value={webhook}
-                    onChange={e => setWebhook(e.target.value)}
-                  />
-                  <div style={css.hint}>
-                    頻道設定 → 整合 → Webhook → 複製連結
-                  </div>
-                </div>
+              <div style="text-align:right">
+                <div style="font-family:var(--mono);font-size:8px;color:var(--dim);letter-spacing:.1em;margin-bottom:3px">LAST</div>
+                <div style="font-family:var(--mono);font-size:18px;font-weight:500;color:var(--txt);line-height:1">{{ p.currentPrice?'$'+p.currentPrice.toFixed(2):'—' }}</div>
               </div>
             </div>
-
-            {/* ── Status bar ── */}
-            <div style={{ ...css.section, marginBottom:"16px" }}>
-              <div style={{ ...css.sBody, display:"grid", gridTemplateColumns:"repeat(4,1fr)", gap:"10px" }}>
-                {[
-                  { label:"監控股票",    val: watchlist.length },
-                  { label:"可信度門檻",  val: `${floor}%+` },
-                  { label:"API Key",     val: apiKey ? "✓ 已設定" : "— 未設定" },
-                  { label:"Discord",     val: webhook ? "✓ 已設定" : "— 未設定" },
-                ].map(s => (
-                  <div key={s.label} style={{ background:"#080A0C", borderRadius:"4px", padding:"10px 12px" }}>
-                    <div style={{ fontSize:"9px", color:"#3A4050", marginBottom:"4px", letterSpacing:"0.1em" }}>{s.label}</div>
-                    <div style={{ fontSize:"15px", color:"#C8A87C", fontWeight:700 }}>{s.val}</div>
-                  </div>
-                ))}
-              </div>
+            <div style="display:grid;grid-template-columns:repeat(3,1fr);gap:7px;margin-bottom:12px">
+              <div class="stat"><div class="stat-lbl">均攤</div><div style="font-family:var(--mono);font-size:13px;font-weight:500;color:var(--txt)">${{ avgCost(p).toFixed(2) }}</div></div>
+              <div class="stat"><div class="stat-lbl">損益</div><div style="font-family:var(--mono);font-size:13px;font-weight:500" :class="unrealized(p)>=0?'g':'r'">${{ fmt(unrealized(p)) }}</div></div>
+              <div class="stat"><div class="stat-lbl">漲跌</div><div style="font-family:var(--mono);font-size:13px;font-weight:500" :class="pct(p)>=0?'g':'r'">{{ sgn(pct(p),2) }}%</div></div>
             </div>
-
-            {/* ── Watchlist ── */}
-            <div style={css.section}>
-              <div style={{ ...css.sHead, justifyContent:"space-between" }}>
-                <span>◎ 監控股票池　WATCHLIST</span>
-                <div style={{ display:"flex", alignItems:"center", gap:"8px" }}>
-                  <span style={{ fontSize:"9px", color:"#3A4050" }}>可信度門檻</span>
-                  <select
-                    value={floor}
-                    onChange={e => setFloor(e.target.value)}
-                    style={{ background:"#080A0C", border:"1px solid #1A1D24", color:"#C8A87C", fontSize:"10px", padding:"3px 6px", fontFamily:"inherit", borderRadius:"3px" }}
-                  >
-                    {["85","90","92","95"].map(v => (
-                      <option key={v} value={v}>{v}%</option>
-                    ))}
-                  </select>
-                </div>
-              </div>
-              <div style={css.sBody}>
-                <div style={{ marginBottom:"12px" }}>
-                  {watchlist.map(t => (
-                    <button key={t} style={tag(true)} onClick={() => removeTicker(t)}>
-                      {t} <span style={{ marginLeft:"4px", opacity:0.5 }}>×</span>
-                    </button>
-                  ))}
-                </div>
-                <div style={{ display:"flex", gap:"8px" }}>
-                  <input
-                    style={{ ...css.input, width:"140px" }}
-                    placeholder="新增 e.g. TSLA"
-                    value={newTicker}
-                    onChange={e => setNewTicker(e.target.value.toUpperCase())}
-                    onKeyDown={e => e.key === "Enter" && addTicker()}
-                  />
-                  <button style={btn("secondary")} onClick={addTicker}>新增</button>
-                </div>
-              </div>
+            <div v-if="p.sl||p.tp" style="margin-bottom:12px">
+              <div style="display:flex;justify-content:space-between;font-family:var(--mono);font-size:8px;color:var(--dim);margin-bottom:4px"><span v-if="p.sl">SL ${{ p.sl }}</span><span v-else></span><span v-if="p.tp">TP ${{ p.tp }}</span></div>
+              <div style="height:4px;border-radius:99px;background:rgba(255,255,255,.06);position:relative;overflow:hidden"><div :style="tpSlBar(p)"></div></div>
             </div>
-
-            {/* ── Actions ── */}
-            <div style={{ display:"flex", gap:"12px", marginBottom:"16px", alignItems:"center", flexWrap:"wrap" }}>
-              <button
-                style={{ ...btn("primary"), opacity: isGenerating ? 0.6 : 1, minWidth:"160px" }}
-                onClick={generate}
-                disabled={isGenerating}
-              >
-                {isGenerating ? "⏳ 分析中..." : "⚡ 生成今日報告"}
-              </button>
-              <button
-                style={{ ...btn("secondary"), opacity: (!isReady || !webhook) ? 0.4 : 1 }}
-                onClick={sendToDiscord}
-                disabled={!isReady || !webhook || status === "sending"}
-              >
-                {status === "sending" ? "📤 發送中..." : "📤 發送至 Discord"}
-              </button>
-              {status === "done" && (
-                <span style={{ fontSize:"11px", color:"#8AB4A0" }}>✅ 已成功發送</span>
-              )}
-              {(!apiKey || !webhook) && status === "idle" && (
-                <span style={{ fontSize:"10px", color:"#4A5568" }}>← 請先填入 API Key 和 Webhook URL</span>
-              )}
+            <div v-else class="bar" style="margin-bottom:12px"><div class="bar-f" :style="{width:Math.min(Math.abs(pct(p))*8,100)+'%',background:pct(p)>=0?'var(--green)':'var(--red)'}"></div></div>
+            <div style="display:flex;gap:6px">
+              <button @click="openAddLotModal(p)" class="btn-add" style="flex:1">+ 加倉</button>
+              <button @click="openEditModal(p)" class="btn-ghost" style="flex:1">設定</button>
+              <button @click="openExitModal(p)" class="btn-exit" style="flex:1">結清</button>
             </div>
-
-            {/* ── Log ── */}
-            {log.length > 0 && (
-              <div style={css.section}>
-                <div style={css.sHead}>▸ EXECUTION LOG</div>
-                <div ref={logRef} style={{ ...css.sBody, maxHeight:"140px", overflowY:"auto", padding:"12px 18px" }}>
-                  {log.map((l, i) => (
-                    <div key={i} style={{
-                      fontSize:"10.5px",
-                      color: l.type === "error" ? "#C86060" : l.type === "success" ? "#8AB4A0" : "#5A6070",
-                      marginBottom:"3px", display:"flex", gap:"10px",
-                    }}>
-                      <span style={{ color:"#2A3040", flexShrink:0 }}>{l.ts}</span>
-                      <span>{l.msg}</span>
-                    </div>
-                  ))}
-                </div>
-              </div>
-            )}
-
-            {/* ── Discord Preview ── */}
-            {preview && (
-              <div style={css.section}>
-                <div style={css.sHead}>👁 DISCORD 預覽</div>
-                <div style={css.sBody}>
-                  <div style={{ background:"#36393F", borderRadius:"8px", overflow:"hidden", fontFamily:"sans-serif" }}>
-                    <div style={{ background:"#2F3136", padding:"8px 14px", fontSize:"11px", color:"#72767D", borderBottom:"1px solid #202225", display:"flex", alignItems:"center", gap:"6px" }}>
-                      <span style={{ width:8, height:8, borderRadius:"50%", background:"#43B581", display:"inline-block" }} />
-                      M400 Signal Bot
-                      <span style={{ marginLeft:"auto" }}>今天</span>
-                    </div>
-                    <div style={{ padding:"12px 14px", background:"#36393F" }}>
-                      {(preview.embeds || []).map((embed, i) => (
-                        <div key={i} style={{
-                          borderLeft:`4px solid #${(embed.color||0x4A5568).toString(16).padStart(6,"0")}`,
-                          background:"#2F3136", borderRadius:"0 4px 4px 0",
-                          padding:"12px 14px", marginBottom:"8px",
-                        }}>
-                          {embed.author && <div style={{ fontSize:"11px", color:"#72767D", marginBottom:"5px" }}>{embed.author.name}</div>}
-                          {embed.title && <div style={{ fontSize:"14px", fontWeight:700, color:"#fff", marginBottom:"6px" }}>{embed.title}</div>}
-                          {embed.description && (
-                            <div style={{ fontSize:"13px", color:"#DCDDDE", lineHeight:1.55, whiteSpace:"pre-wrap" }}>
-                              {embed.description.replace(/\*\*(.*?)\*\*/g,"$1").replace(/`(.*?)`/g,"$1").replace(/> (.*)/g,"  $1")}
-                            </div>
-                          )}
-                          {embed.footer && (
-                            <div style={{ fontSize:"11px", color:"#72767D", marginTop:"10px", borderTop:"1px solid #40444B", paddingTop:"8px" }}>
-                              {embed.footer.text}
-                            </div>
-                          )}
-                        </div>
-                      ))}
-                    </div>
-                  </div>
-                </div>
-              </div>
-            )}
-
           </div>
         </div>
-      );
+      </section>
+
+      <!-- ═══ 獲利分析 ═══ -->
+      <section v-if="tab==='history'">
+        <div class="r1" style="margin-bottom:16px">
+          <div class="pg-title">獲利分析</div>
+          <div class="pg-sub">已實現損益 · 依年度分開計算</div>
+        </div>
+
+        <!-- 年度選擇 -->
+        <div class="r2 nsb" style="display:flex;gap:6px;overflow-x:auto;margin-bottom:14px">
+          <button v-for="y in availableYears" :key="y" @click="pickYear(y)" :class="['ychip',selYear===y?'on':'']">{{ y }}</button>
+        </div>
+
+        <!-- 年度摘要 -->
+        <div class="r2" style="display:grid;grid-template-columns:1.6fr 1fr;gap:10px;margin-bottom:12px">
+          <div class="card" style="padding:20px">
+            <div class="stat-lbl">{{ selYear }} 年度已實現損益</div>
+            <div style="font-family:var(--mono);font-size:clamp(1.6rem,6vw,2.4rem);font-weight:600;line-height:1.1;margin-top:4px" :class="yearPnl>=0?'g':'r'">{{ yearPnl>=0?'+':'' }}${{ fmt(yearPnl) }}</div>
+            <div style="font-family:var(--mono);font-size:10px;color:var(--dim);margin-top:8px">{{ yearHist.length }} 筆 · 勝率 {{ yearWin.toFixed(0) }}%</div>
+          </div>
+          <div class="card" style="padding:20px">
+            <div class="stat-lbl">歷年累計</div>
+            <div style="font-family:var(--mono);font-size:1.15rem;font-weight:600;line-height:1.2;margin-top:4px" :class="allTimePnl>=0?'g':'r'">{{ allTimePnl>=0?'+':'' }}${{ fmt(allTimePnl) }}</div>
+            <div style="font-family:var(--mono);font-size:10px;color:var(--dim);margin-top:8px">{{ hist.length }} 筆 · {{ availableYears.length }} 年</div>
+          </div>
+        </div>
+
+        <!-- 月度圖 -->
+        <div class="r3 card" style="padding:14px;margin-bottom:12px">
+          <div class="stat-lbl" style="margin-bottom:10px">{{ selYear }} 月度損益（點選查看）</div>
+          <div class="mgrid">
+            <div v-for="m in 12" :key="m" :class="['mcell',selMonth===m?'on':'',monthCounts[m-1]===0?'empty':'']" @click="selMonth=m">
+              <div class="mbar-area"><div class="mzero"></div><div class="mbar" :style="barStyle(m)"></div></div>
+              <div class="mlbl">{{ m }}月</div>
+              <div class="mval" :class="monthPnls[m-1]>=0?'g':'r'">{{ shortPnl(monthPnls[m-1],monthCounts[m-1]) }}</div>
+            </div>
+          </div>
+        </div>
+
+        <!-- 選定月份 -->
+        <div class="r3" style="display:grid;grid-template-columns:repeat(3,1fr);gap:8px;margin-bottom:12px">
+          <div class="card" style="padding:14px"><div class="stat-lbl">{{ selMonth }} 月損益</div><div style="font-family:var(--mono);font-size:1.05rem;font-weight:600;margin-top:3px" :class="monthPnl>=0?'g':'r'">{{ monthPnl>=0?'+':'' }}${{ fmt(monthPnl) }}</div><div style="font-family:var(--mono);font-size:9px;color:var(--dim);margin-top:5px">{{ monthHist.length }} 筆 · 勝率 {{ monthWin.toFixed(0) }}%</div></div>
+          <div class="card" style="padding:14px"><div class="stat-lbl">較上月</div><div style="font-family:var(--mono);font-size:1.05rem;font-weight:600;margin-top:3px" :class="monthDelta>=0?'g':'r'">{{ monthDelta>=0?'+':'' }}${{ fmt(monthDelta) }}</div><div style="font-family:var(--mono);font-size:9px;color:var(--dim);margin-top:5px">上月 ${{ fmt(prevMonthPnl) }}</div></div>
+          <div class="card" style="padding:14px"><div class="stat-lbl">年初至 {{ selMonth }} 月</div><div style="font-family:var(--mono);font-size:1.05rem;font-weight:600;margin-top:3px" :class="ytdPnl>=0?'g':'r'">{{ ytdPnl>=0?'+':'' }}${{ fmt(ytdPnl) }}</div><div style="font-family:var(--mono);font-size:9px;color:var(--dim);margin-top:5px">{{ selYear }} YTD</div></div>
+        </div>
+
+        <!-- 明細 -->
+        <div style="display:flex;flex-direction:column;gap:6px;margin-bottom:16px">
+          <div v-if="monthHist.length===0" class="card" style="padding:32px;text-align:center;color:var(--dim);font-size:13px;font-family:var(--mono)">— {{ selYear }} 年 {{ selMonth }} 月無紀錄 —</div>
+          <div v-for="h in monthHist" :key="h.id" class="hrow">
+            <div style="display:flex;align-items:center;gap:10px">
+              <div class="av" style="width:34px;height:34px;border-radius:8px;font-size:12px">{{ h.ticker.substring(0,2) }}</div>
+              <div>
+                <div style="font-family:var(--mono);font-size:16px;font-weight:600;color:var(--txt)">{{ h.ticker }}</div>
+                <div style="font-family:var(--mono);font-size:10px;color:var(--dim);margin-top:2px">${{ Number(h.entry).toFixed(2) }} → ${{ Number(h.exit).toFixed(2) }} · {{ h.qty }} shs<span v-if="h.closedDate" style="margin-left:6px;opacity:.5">{{ h.closedDate }}</span></div>
+              </div>
+            </div>
+            <div style="text-align:right"><div style="font-family:var(--mono);font-size:17px;font-weight:600" :class="h.pnl>=0?'g':'r'">{{ h.pnl>=0?'+':'' }}${{ fmt(h.pnl) }}</div><div style="font-family:var(--mono);font-size:10px;color:var(--dim);margin-top:2px">{{ sgn(h.pnl/(h.entry*h.qty)*100,2) }}%</div></div>
+          </div>
+        </div>
+
+        <!-- 跨年度彙總 -->
+        <div class="r4 card" style="overflow:hidden">
+          <div style="padding:14px 18px 10px;font-family:var(--mono);font-size:8px;color:var(--dim);letter-spacing:.15em;border-bottom:1px solid var(--line)">跨年度彙總（點選切換年度）</div>
+          <div v-for="ys in yearSummaries" :key="ys.year" :class="['yrow',ys.year===selYear?'on':'']" @click="pickYear(ys.year)">
+            <div>
+              <div style="font-family:var(--mono);font-size:15px;font-weight:600;color:var(--txt)">{{ ys.year }}</div>
+              <div style="font-family:var(--mono);font-size:9px;color:var(--dim);margin-top:2px">{{ ys.trades }} 筆 · 勝率 {{ ys.win.toFixed(0) }}%</div>
+            </div>
+            <div style="font-family:var(--mono);font-size:15px;font-weight:600" :class="ys.pnl>=0?'g':'r'">{{ ys.pnl>=0?'+':'' }}${{ fmt(ys.pnl) }}</div>
+          </div>
+        </div>
+      </section>
+
+      <!-- ═══ TSLA 區間分析 ═══ -->
+      <section v-if="tab==='tsla'">
+        <div class="r1" style="display:flex;justify-content:space-between;align-items:flex-end;margin-bottom:16px">
+          <div>
+            <div class="pg-title">TSLA 區間分析</div>
+            <div class="pg-sub">Tesla · 52 週區間 · 關鍵價位</div>
+          </div>
+          <button @click="fetchTsla(false)" :disabled="!apiKey||tslaLoading" style="background:var(--gold);color:#0D0800;border:none;border-radius:10px;padding:9px 16px;font-size:12px;font-weight:700;display:flex;align-items:center;gap:6px;cursor:pointer;font-family:var(--ui)" :style="(!apiKey||tslaLoading)?'opacity:.4;cursor:not-allowed':''">
+            <svg :class="tslaLoading?'spin':''" width="10" height="10" fill="none" stroke="currentColor" stroke-width="2.5" viewBox="0 0 24 24"><path d="M4 4v5h.582m15.356 2A8.001 8.001 0 004.582 9m0 0H9m11 11v-5h-.581m0 0a8.003 8.003 0 01-15.357-2m15.357 2H15"/></svg>
+            更新
+          </button>
+        </div>
+
+        <div v-if="!apiKey" class="r2 card" style="padding:40px;text-align:center;color:var(--dim);font-family:var(--mono);font-size:12px">請先到「API 設定」輸入 Finnhub Key</div>
+        <div v-else-if="!tslaQuote" class="r2 card" style="padding:40px;text-align:center;color:var(--dim);font-family:var(--mono);font-size:12px">{{ tslaLoading?'讀取中…':'尚無資料，點右上角「更新」' }}</div>
+
+        <template v-else>
+          <!-- 現價 + 今日區間 -->
+          <div class="r2 card" style="padding:20px;margin-bottom:12px">
+            <div style="display:flex;justify-content:space-between;align-items:flex-start">
+              <div>
+                <div class="stat-lbl">TSLA 現價</div>
+                <div style="font-family:var(--mono);font-size:clamp(2rem,8vw,2.8rem);font-weight:700;line-height:1;margin-top:4px">${{ tslaQuote.c.toFixed(2) }}</div>
+              </div>
+              <div style="text-align:right">
+                <div style="font-family:var(--mono);font-size:18px;font-weight:600" :class="(tslaQuote.dp||0)>=0?'g':'r'">{{ sgn(tslaQuote.dp,2) }}%</div>
+                <div style="font-family:var(--mono);font-size:11px;margin-top:3px" :class="(tslaQuote.d||0)>=0?'g':'r'">{{ sgn(tslaQuote.d,2) }}</div>
+              </div>
+            </div>
+            <div v-if="tDayPos!==null" style="margin-top:6px">
+              <div class="rng-day">
+                <div class="rng-now" :style="{left:tDayPos+'%'}"></div>
+              </div>
+              <div style="display:flex;justify-content:space-between;font-family:var(--mono);font-size:10px;color:var(--dim)">
+                <span>日低 ${{ tslaQuote.l.toFixed(2) }}</span><span>開 ${{ tslaQuote.o.toFixed(2) }} · 昨收 ${{ tslaQuote.pc.toFixed(2) }}</span><span>日高 ${{ tslaQuote.h.toFixed(2) }}</span>
+              </div>
+            </div>
+          </div>
+
+          <!-- 52 週區間 -->
+          <div class="r3 card" style="padding:20px;margin-bottom:12px">
+            <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:4px">
+              <div class="stat-lbl" style="margin-bottom:0">52 週區間</div>
+              <span v-if="t52&&tZone" class="badge" :style="{color:tZone.color,border:'1px solid '+tZone.color}">{{ tZone.label }} · {{ t52.pos.toFixed(0) }}%</span>
+            </div>
+            <div v-if="!t52" style="font-family:var(--mono);font-size:11px;color:var(--dim);padding:20px 0;text-align:center">52 週高低點未取得，請按「更新」重試</div>
+            <template v-else>
+              <div class="rng">
+                <div v-for="tk in fibTickPos" :key="tk" class="rng-tick" :style="{left:tk+'%'}"></div>
+                <div v-if="tMy&&tMy.pos!==null" class="rng-cost" :style="{left:tMy.pos+'%'}"></div>
+                <div class="rng-lbl" :style="labelPos(t52.pos)">${{ tslaQuote.c.toFixed(2) }}</div>
+                <div class="rng-now" :style="{left:t52.pos+'%'}"></div>
+              </div>
+              <div style="display:flex;justify-content:space-between;font-family:var(--mono);font-size:10px;color:var(--dim)">
+                <span>${{ t52.lo.toFixed(2) }}<br><span style="font-size:9px;opacity:.7">{{ tslaMetric.loDate }}</span></span>
+                <span style="text-align:right">${{ t52.hi.toFixed(2) }}<br><span style="font-size:9px;opacity:.7">{{ tslaMetric.hiDate }}</span></span>
+              </div>
+              <div v-if="tMy&&tMy.pos!==null" style="font-family:var(--mono);font-size:9px;color:var(--blue);margin-top:8px">◆ 藍色菱形 = 你的均攤成本 ${{ tMy.avg.toFixed(2) }}</div>
+              <div style="display:grid;grid-template-columns:repeat(3,1fr);gap:7px;margin-top:14px">
+                <div class="stat"><div class="stat-lbl">距 52W 高</div><div style="font-family:var(--mono);font-size:13px;font-weight:500" :class="t52.fromHi>=0?'g':'r'">{{ sgn(t52.fromHi,1) }}%</div></div>
+                <div class="stat"><div class="stat-lbl">距 52W 低</div><div style="font-family:var(--mono);font-size:13px;font-weight:500" class="g">{{ sgn(t52.fromLo,1) }}%</div></div>
+                <div class="stat"><div class="stat-lbl">區間振幅</div><div style="font-family:var(--mono);font-size:13px;font-weight:500;color:var(--txt)">{{ (t52.rng/t52.lo*100).toFixed(0) }}%</div></div>
+              </div>
+              <div v-if="tZone" style="margin-top:12px;font-size:12px;color:var(--mid);line-height:1.6">{{ tZone.hint }}</div>
+            </template>
+          </div>
+
+          <!-- 區間報酬 -->
+          <div v-if="tReturns.length>0" class="r3 card" style="padding:16px;margin-bottom:12px">
+            <div class="stat-lbl" style="margin-bottom:10px">區間報酬</div>
+            <div style="display:grid;grid-template-columns:repeat(3,1fr);gap:7px">
+              <div v-for="rt in tReturns" :key="rt.k" class="retchip">
+                <div style="font-family:var(--mono);font-size:8px;color:var(--dim);letter-spacing:.1em">{{ rt.k }}</div>
+                <div style="font-family:var(--mono);font-size:13px;font-weight:600;margin-top:3px" :class="rt.v>=0?'g':'r'">{{ sgn(rt.v,1) }}%</div>
+              </div>
+            </div>
+          </div>
+
+          <!-- 我的 TSLA 持倉 -->
+          <div v-if="tMy" class="r3 card" style="padding:16px;margin-bottom:12px;border-color:rgba(96,165,250,.25)">
+            <div class="stat-lbl" style="margin-bottom:10px;color:var(--blue)">我的 TSLA 持倉</div>
+            <div style="display:grid;grid-template-columns:repeat(3,1fr);gap:7px">
+              <div class="stat"><div class="stat-lbl">股數</div><div style="font-family:var(--mono);font-size:13px;font-weight:500;color:var(--txt)">{{ tMy.qty.toLocaleString() }}</div></div>
+              <div class="stat"><div class="stat-lbl">均攤成本</div><div style="font-family:var(--mono);font-size:13px;font-weight:500;color:var(--txt)">${{ tMy.avg.toFixed(2) }}</div></div>
+              <div class="stat"><div class="stat-lbl">損益</div><div style="font-family:var(--mono);font-size:13px;font-weight:500" :class="(tMy.pct||0)>=0?'g':'r'">{{ sgn(tMy.pct,1) }}%</div></div>
+            </div>
+            <div style="font-family:var(--mono);font-size:10px;color:var(--dim);margin-top:10px">未實現 <span :class="(tMy.pnl||0)>=0?'g':'r'">{{ tMy.pnl!==null?(tMy.pnl>=0?'+':'')+'$'+fmt(tMy.pnl):'—' }}</span><span v-if="tMy.pos!==null"> · 成本位於 52 週區間 {{ tMy.pos.toFixed(0) }}%</span></div>
+          </div>
+
+          <!-- 關鍵價位 -->
+          <div class="r4 card" style="overflow:hidden;margin-bottom:12px">
+            <div style="padding:14px 16px 10px;border-bottom:1px solid var(--line)">
+              <div class="stat-lbl" style="margin-bottom:6px">關鍵價位（52W 區間 Fib + 自訂）</div>
+              <div style="display:flex;gap:14px;flex-wrap:wrap;font-family:var(--mono);font-size:10px">
+                <span v-if="tNextSup" style="color:var(--blue)">最近支撐 ${{ tNextSup.price.toFixed(2) }} ({{ sgn(tNextSup.dist,1) }}%)</span>
+                <span v-if="tNextRes" style="color:var(--red)">最近壓力 ${{ tNextRes.price.toFixed(2) }} ({{ sgn(tNextRes.dist,1) }}%)</span>
+              </div>
+            </div>
+            <div v-for="row in tRows" :key="row.key" :class="['lvrow',row.kind==='now'?'now':'']">
+              <template v-if="row.kind==='now'">
+                <span class="lvtag" style="background:var(--gold);color:#0D0800">現價</span>
+                <span style="font-family:var(--mono);font-size:14px;font-weight:700;color:var(--gold);flex:1">${{ row.price.toFixed(2) }}</span>
+              </template>
+              <template v-else>
+                <span class="lvtag" :style="lvTagStyle(row.kind)">{{ lvTagText(row.kind) }}</span>
+                <div style="flex:1;min-width:0">
+                  <div style="font-family:var(--mono);font-size:13px;font-weight:600;color:var(--txt)">${{ row.price.toFixed(2) }}</div>
+                  <div style="font-family:var(--mono);font-size:9px;color:var(--dim);margin-top:1px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap">{{ row.label }}<span v-if="tNextSup&&row.key===tNextSup.key" style="color:var(--blue)"> · 最近支撐</span><span v-if="tNextRes&&row.key===tNextRes.key" style="color:var(--red)"> · 最近壓力</span></div>
+                </div>
+                <span style="font-family:var(--mono);font-size:12px;font-weight:600" :class="row.dist>=0?'r':'b'">{{ sgn(row.dist,1) }}%</span>
+                <button v-if="row.id" @click="removeLevel(row.id)" style="color:var(--dim);background:none;border:none;cursor:pointer;padding:2px 4px;font-size:15px;line-height:1">×</button>
+              </template>
+            </div>
+          </div>
+
+          <!-- 新增自訂價位 -->
+          <div class="r4 card" style="padding:16px">
+            <div class="stat-lbl" style="margin-bottom:10px">新增自訂價位</div>
+            <div class="seg" style="margin-bottom:10px">
+              <button :class="['seg-btn',lvForm.type==='support'?'on':'']" @click="lvForm.type='support'">支撐</button>
+              <button :class="['seg-btn',lvForm.type==='resist'?'on':'']" @click="lvForm.type='resist'">壓力</button>
+            </div>
+            <div style="display:grid;grid-template-columns:1fr 1fr;gap:8px;margin-bottom:8px">
+              <input v-model.number="lvForm.price" type="number" step="0.01" class="inp inp-sm" placeholder="價格 $" @input="lvErr=''">
+              <input v-model="lvForm.label" class="inp inp-sm" placeholder="備註（選填）">
+            </div>
+            <div v-if="lvErr" class="err-msg" style="margin-bottom:8px">{{ lvErr }}</div>
+            <button @click="addLevel" class="btn-add" style="width:100%;padding:11px">加入價位</button>
+          </div>
+
+          <div v-if="tslaUpdated" style="text-align:center;font-family:var(--mono);font-size:10px;color:var(--dim);margin-top:14px">LAST UPDATE: {{ tslaUpdated }}</div>
+        </template>
+      </section>
+
+      <!-- ═══ API 設定 ═══ -->
+      <section v-if="tab==='settings'">
+        <div class="r1 pg-title" style="margin-bottom:22px">API 設定</div>
+        <div class="r2 card" style="padding:22px;max-width:420px">
+          <div style="font-family:var(--mono);font-size:8px;color:var(--gold);letter-spacing:.18em;margin-bottom:10px">FINNHUB API KEY</div>
+          <input v-model="tempKey" type="password" placeholder="Paste your API key ..." class="inp" style="margin-bottom:8px">
+          <div style="font-size:11px;color:var(--dim);margin-bottom:18px;line-height:1.7">前往 <a href="https://finnhub.io" target="_blank" style="color:var(--gold);text-decoration:none;border-bottom:1px solid rgba(212,168,83,.3)">finnhub.io</a> 免費申請 — 60 req/min</div>
+          <button @click="saveKey" class="btn-gold" style="width:100%;justify-content:center;padding:12px">儲存並重新連線</button>
+        </div>
+        <div class="r3 card" style="padding:20px;max-width:420px;margin-top:12px">
+          <div style="font-family:var(--mono);font-size:8px;color:var(--gold);letter-spacing:.18em;margin-bottom:10px">📱 PWA — 加入主畫面</div>
+          <div style="font-size:12px;color:var(--mid);line-height:1.85"><strong style="color:var(--txt)">iOS Safari：</strong>分享按鈕 → 加入主畫面<br><strong style="color:var(--txt)">Android Chrome：</strong>選單 → 加到主畫面<br><span style="color:var(--dim)">全螢幕 App 模式，無瀏覽器介面。</span></div>
+        </div>
+      </section>
+
+    </div>
+  </main>
+
+  <div class="bbar"><div style="font-family:var(--mono);font-size:9px;color:rgba(212,168,83,.35);letter-spacing:.06em">⚠ 數據僅存本地快取 · 請定期導出備份</div></div>
+
+  <!-- ══ 新增持倉 ══ -->
+  <div v-if="eModal.show" class="modal-bg" @click.self="eModal.show=false">
+    <div class="modal-box">
+      <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:18px">
+        <div style="display:flex;align-items:center;gap:10px"><div style="width:3px;height:18px;background:var(--gold);border-radius:99px"></div><div style="font-size:18px;font-weight:700;color:var(--txt)">新增持倉</div></div>
+        <button @click="eModal.show=false" style="color:var(--dim);padding:4px;background:none;border:none;cursor:pointer"><svg width="14" height="14" fill="none" stroke="currentColor" stroke-width="2" viewBox="0 0 24 24"><path d="M18 6L6 18M6 6l12 12"/></svg></button>
+      </div>
+      <div style="display:flex;flex-direction:column;gap:12px">
+        <div><div class="stat-lbl" style="margin-bottom:6px">TICKER</div><input v-model="eForm.ticker" :class="['inp',eErrors.ticker?'error':'']" placeholder="AAPL" style="text-transform:uppercase;font-size:20px;font-weight:700" @input="eErrors.ticker=''"><div v-if="eErrors.ticker" class="err-msg">{{ eErrors.ticker }}</div></div>
+        <div style="display:grid;grid-template-columns:1fr 1fr;gap:8px">
+          <div><div class="stat-lbl" style="margin-bottom:6px">BUY PRICE ($)</div><input v-model.number="eForm.price" type="number" step="0.01" :class="['inp',eErrors.price?'error':'']" placeholder="0.00" @input="eErrors.price=''"><div v-if="eErrors.price" class="err-msg">{{ eErrors.price }}</div></div>
+          <div><div class="stat-lbl" style="margin-bottom:6px">SHARES</div><input v-model.number="eForm.qty" type="number" :class="['inp',eErrors.qty?'error':'']" placeholder="100" @input="eErrors.qty=''"><div v-if="eErrors.qty" class="err-msg">{{ eErrors.qty }}</div></div>
+        </div>
+        <div style="background:var(--bg3);border:1px solid var(--line);border-radius:12px;padding:14px">
+          <div class="stat-lbl" style="margin-bottom:8px">PRICE ALERTS（選填）</div>
+          <div style="display:grid;grid-template-columns:1fr 1fr;gap:8px">
+            <div><div style="font-family:var(--mono);font-size:8px;color:var(--green);letter-spacing:.1em;margin-bottom:5px">▲ TAKE PROFIT ($)</div><input v-model.number="eForm.tp" type="number" step="0.01" class="inp inp-sm" placeholder="選填"></div>
+            <div><div style="font-family:var(--mono);font-size:8px;color:var(--red);letter-spacing:.1em;margin-bottom:5px">▼ STOP LOSS ($)</div><input v-model.number="eForm.sl" type="number" step="0.01" class="inp inp-sm" placeholder="選填"></div>
+          </div>
+        </div>
+        <div style="padding-top:2px">
+          <button @click="doEntry" class="btn-gold" style="width:100%;justify-content:center;padding:12px">確認新增</button>
+          <button @click="eModal.show=false" style="color:var(--dim);font-size:12px;padding:8px;background:none;border:none;cursor:pointer;font-family:var(--ui);width:100%;margin-top:6px;text-align:center">取消</button>
+        </div>
+      </div>
+    </div>
+  </div>
+
+  <!-- ══ 加倉 ══ -->
+  <div v-if="addLotModal.show" class="modal-bg" @click.self="addLotModal.show=false">
+    <div class="modal-box">
+      <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:18px">
+        <div style="display:flex;align-items:center;gap:10px"><div style="width:3px;height:18px;background:var(--green);border-radius:99px"></div><div><div style="font-size:18px;font-weight:700;color:var(--txt)">加倉</div><div style="font-family:var(--mono);font-size:9px;color:var(--dim);margin-top:2px">{{ addLotModal.ticker }} · {{ addLotModal.currentQty }} shs · avg ${{ addLotModal.currentAvg }}</div></div></div>
+        <button @click="addLotModal.show=false" style="color:var(--dim);padding:4px;background:none;border:none;cursor:pointer"><svg width="14" height="14" fill="none" stroke="currentColor" stroke-width="2" viewBox="0 0 24 24"><path d="M18 6L6 18M6 6l12 12"/></svg></button>
+      </div>
+      <div v-if="addLotModal.lots&&addLotModal.lots.length>0" style="margin-bottom:14px">
+        <div class="stat-lbl" style="margin-bottom:6px">現有批次</div>
+        <div v-for="(lot,li) in addLotModal.lots" :key="li" class="lot-row"><div><span style="font-family:var(--mono);font-size:12px;font-weight:600;color:var(--txt)">${{ Number(lot.price).toFixed(2) }}</span><span style="font-family:var(--mono);font-size:10px;color:var(--dim);margin-left:8px">{{ lot.qty }} shs</span></div><div style="font-family:var(--mono);font-size:9px;color:var(--dim)">{{ lot.date||'' }}</div></div>
+      </div>
+      <div style="display:flex;flex-direction:column;gap:10px">
+        <div style="display:grid;grid-template-columns:1fr 1fr;gap:8px">
+          <div><div class="stat-lbl" style="margin-bottom:6px">ADD PRICE ($)</div><input v-model.number="addLotForm.price" type="number" step="0.01" :class="['inp',addLotErrors.price?'error':'']" placeholder="0.00" @input="addLotErrors.price=''"><div v-if="addLotErrors.price" class="err-msg">{{ addLotErrors.price }}</div></div>
+          <div><div class="stat-lbl" style="margin-bottom:6px">ADD SHARES</div><input v-model.number="addLotForm.qty" type="number" :class="['inp',addLotErrors.qty?'error':'']" placeholder="100" @input="addLotErrors.qty=''"><div v-if="addLotErrors.qty" class="err-msg">{{ addLotErrors.qty }}</div></div>
+        </div>
+        <div v-if="addLotForm.price>0&&addLotForm.qty>0" style="background:var(--bg3);border:1px solid var(--line2);border-radius:10px;padding:12px">
+          <div style="display:flex;justify-content:space-between">
+            <div><div class="stat-lbl" style="margin-bottom:3px">新均攤成本</div><div style="font-family:var(--mono);font-size:18px;font-weight:600;color:var(--txt)">${{ newAvgCostPreview }}</div></div>
+            <div style="text-align:right"><div class="stat-lbl" style="margin-bottom:3px">總股數</div><div style="font-family:var(--mono);font-size:18px;font-weight:600;color:var(--mid)">{{ addLotModal.currentQty+addLotForm.qty }}</div></div>
+          </div>
+        </div>
+        <button @click="doAddLot" class="btn-add" style="width:100%;padding:12px">確認加倉</button>
+        <button @click="addLotModal.show=false" style="color:var(--dim);font-size:12px;padding:6px;background:none;border:none;cursor:pointer;font-family:var(--ui);width:100%;text-align:center">取消</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- ══ 設定 ══ -->
+  <div v-if="editModal.show" class="modal-bg" @click.self="editModal.show=false">
+    <div class="modal-box">
+      <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:18px">
+        <div style="display:flex;align-items:center;gap:10px"><div style="width:3px;height:18px;background:var(--gold);border-radius:99px"></div><div style="font-size:18px;font-weight:700;color:var(--txt)">{{ editModal.ticker }} 設定</div></div>
+        <button @click="editModal.show=false" style="color:var(--dim);padding:4px;background:none;border:none;cursor:pointer"><svg width="14" height="14" fill="none" stroke="currentColor" stroke-width="2" viewBox="0 0 24 24"><path d="M18 6L6 18M6 6l12 12"/></svg></button>
+      </div>
+      <div style="display:flex;flex-direction:column;gap:12px">
+        <div style="background:var(--bg3);border:1px solid var(--line);border-radius:12px;padding:14px">
+          <div class="stat-lbl" style="margin-bottom:8px">PRICE ALERTS</div>
+          <div style="display:grid;grid-template-columns:1fr 1fr;gap:8px">
+            <div><div style="font-family:var(--mono);font-size:8px;color:var(--green);letter-spacing:.1em;margin-bottom:5px">▲ TAKE PROFIT</div><input v-model.number="editForm.tp" type="number" step="0.01" class="inp inp-sm" placeholder="留空清除"></div>
+            <div><div style="font-family:var(--mono);font-size:8px;color:var(--red);letter-spacing:.1em;margin-bottom:5px">▼ STOP LOSS</div><input v-model.number="editForm.sl" type="number" step="0.01" class="inp inp-sm" placeholder="留空清除"></div>
+          </div>
+        </div>
+        <div style="display:flex;flex-direction:column;gap:6px;padding-top:2px">
+          <button @click="doEdit" class="btn-gold" style="width:100%;justify-content:center;padding:12px">儲存</button>
+          <button @click="doDeletePos" class="btn-del">🗑 刪除持倉</button>
+          <button @click="editModal.show=false" style="color:var(--dim);font-size:12px;padding:6px;background:none;border:none;cursor:pointer;font-family:var(--ui);width:100%;text-align:center">取消</button>
+        </div>
+      </div>
+    </div>
+  </div>
+
+  <!-- ══ 結清 ══ -->
+  <div v-if="exitModal.show" class="modal-bg" @click.self="exitModal.show=false">
+    <div class="modal-box">
+      <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:18px">
+        <div style="display:flex;align-items:center;gap:10px"><div style="width:3px;height:18px;background:var(--red);border-radius:99px"></div><div><div style="font-size:18px;font-weight:700;color:var(--txt)">結清獲利</div><div style="font-family:var(--mono);font-size:9px;color:var(--dim);margin-top:2px">{{ exitModal.ticker }} · avg ${{ exitModal.avgCost }} · {{ exitModal.qty }} shs</div></div></div>
+        <button @click="exitModal.show=false" style="color:var(--dim);padding:4px;background:none;border:none;cursor:pointer"><svg width="14" height="14" fill="none" stroke="currentColor" stroke-width="2" viewBox="0 0 24 24"><path d="M18 6L6 18M6 6l12 12"/></svg></button>
+      </div>
+      <div style="display:flex;flex-direction:column;gap:12px">
+        <div style="display:grid;grid-template-columns:1fr 1fr;gap:8px">
+          <div><div class="stat-lbl" style="margin-bottom:6px">SELL PRICE ($)</div><input v-model.number="exitForm.price" type="number" step="0.01" :class="['inp',exitErrors.price?'error':'']" placeholder="0.00" @input="exitErrors.price=''"><div v-if="exitErrors.price" class="err-msg">{{ exitErrors.price }}</div></div>
+          <div><div class="stat-lbl" style="margin-bottom:6px">SELL QTY</div><input v-model.number="exitForm.qty" type="number" :class="['inp',exitErrors.qty?'error':'']" :placeholder="String(exitModal.qty)" @input="exitErrors.qty=''"><div v-if="exitErrors.qty" class="err-msg">{{ exitErrors.qty }}</div></div>
+        </div>
+        <div v-if="exitForm.price>0&&exitForm.qty>0" style="background:var(--bg3);border:1px solid var(--line2);border-radius:12px;padding:14px">
+          <div style="display:grid;grid-template-columns:1fr 1fr;gap:10px;margin-bottom:6px">
+            <div style="text-align:center"><div class="stat-lbl" style="margin-bottom:4px;text-align:center">P&amp;L</div><div style="font-family:var(--mono);font-size:22px;font-weight:700" :class="exitPv>=0?'g':'r'">{{ exitPv>=0?'+':'' }}${{ fmt(exitPv) }}</div></div>
+            <div style="text-align:center"><div class="stat-lbl" style="margin-bottom:4px;text-align:center">PROCEEDS</div><div style="font-family:var(--mono);font-size:22px;font-weight:700;color:var(--mid)">${{ fmt(exitForm.price*Math.min(exitForm.qty,exitModal.qty)) }}</div></div>
+          </div>
+          <div style="font-family:var(--mono);font-size:9px;color:var(--dim);text-align:center">{{ sgn(exitPvPct,2) }}%</div>
+        </div>
+        <button @click="doExit" class="btn-exit" style="width:100%;padding:12px;font-size:13px">確認平倉</button>
+        <button @click="exitModal.show=false" style="color:var(--dim);font-size:12px;padding:6px;background:none;border:none;cursor:pointer;font-family:var(--ui);width:100%;text-align:center">取消</button>
+      </div>
+    </div>
+  </div>
+
+</div>
+
+<script>
+(function(){
+  var KO='M400_POSITIONS',KH='M400_HISTORY',KA='M400_APIKEY',KB='M400_LASTBACKUP',KTL='M400_TSLA_LEVELS';
+  var OLD_O=['M400v162_O','M400v16_O','M400v15_O','M400v14_O','M400v13_O','M400v12_OPEN','M400v11_OPEN','M400_STATION_OPEN_DATA'];
+  var OLD_H=['M400v162_H','M400v16_H','M400v15_H','M400v14_H','M400v13_H','M400v12_HIST','M400v11_HIST','M400_STATION_HISTORY_DATA'];
+  var OLD_A=['M400v162_A','M400v16_A','M400v15_A','M400v14_A','M400v13_A','M400v12_API','M400v11_API','M400_FINNHUB_API_KEY'];
+  function migrate(){
+    if(!localStorage.getItem(KO)){for(var i=0;i<OLD_O.length;i++){var v=localStorage.getItem(OLD_O[i]);if(v){localStorage.setItem(KO,v);break;}}}
+    if(!localStorage.getItem(KH)){for(var j=0;j<OLD_H.length;j++){var h=localStorage.getItem(OLD_H[j]);if(h){localStorage.setItem(KH,h);break;}}}
+    if(!localStorage.getItem(KA)){for(var k=0;k<OLD_A.length;k++){var a=localStorage.getItem(OLD_A[k]);if(a){localStorage.setItem(KA,a);break;}}}
+  }
+  migrate();
+
+  Vue.createApp({setup:function(){
+    var ref=Vue.ref,computed=Vue.computed,onMounted=Vue.onMounted;
+    var NOW=new Date();
+    var tab=ref('open'),menuOpen=ref(false),fetching=ref(false);
+    var selYear=ref(NOW.getFullYear()),selMonth=ref(NOW.getMonth()+1);
+    var openPos=ref([]),hist=ref([]),apiKey=ref(''),tempKey=ref('');
+    var storageUsage=ref(0),toasts=ref([]),lastBackup=ref(0);
+    var sortBy=ref('default');
+    var sortOptions=[{key:'default',label:'預設'},{key:'pct-desc',label:'漲幅 ↓'},{key:'pct-asc',label:'漲幅 ↑'},{key:'value-desc',label:'市值 ↓'},{key:'pnl-desc',label:'損益 ↓'}];
+    var alerted={};
+
+    // TSLA
+    var tslaQuote=ref(null),tslaMetric=ref(null),tslaLoading=ref(false),tslaUpdated=ref('');
+    var tslaLevels=ref([]),lvForm=ref({label:'',price:'',type:'support'}),lvErr=ref('');
+
+    var eModal=ref({show:false}),eForm=ref({ticker:'',price:'',qty:'',tp:'',sl:''}),eErrors=ref({ticker:'',price:'',qty:''});
+    var addLotModal=ref({show:false,targetId:null,ticker:'',currentQty:0,currentAvg:'0',lots:[]}),addLotForm=ref({price:'',qty:''}),addLotErrors=ref({price:'',qty:''});
+    var editModal=ref({show:false,targetId:null,ticker:''}),editForm=ref({tp:'',sl:''});
+    var exitModal=ref({show:false,targetId:null,ticker:'',qty:0,avgCost:'0'}),exitForm=ref({price:'',qty:''}),exitErrors=ref({price:'',qty:''});
+
+    var indices=ref([{symbol:'SPY',name:'S&P 500',price:null,change:null},{symbol:'QQQ',name:'NASDAQ',price:null,change:null},{symbol:'DIA',name:'DOW JONES',price:null,change:null},{symbol:'VXX',name:'VIX 恐慌',price:null,change:null}]);
+
+    /* ---------- utils ---------- */
+    function save(){localStorage.setItem(KO,JSON.stringify(openPos.value));localStorage.setItem(KH,JSON.stringify(hist.value));calcStor();}
+    function calcStor(){var t=0;for(var k in localStorage){if(Object.prototype.hasOwnProperty.call(localStorage,k))t+=(k.length+((localStorage[k]&&localStorage[k].length)||0))*2;}storageUsage.value=Math.min(100,Math.round(t/5242880*100));}
+    function toast(msg,type){var id=Date.now()+Math.random();toasts.value.push({id:id,msg:msg,type:type||'info',out:false});setTimeout(function(){var t=toasts.value.find(function(x){return x.id===id;});if(t)t.out=true;setTimeout(function(){toasts.value=toasts.value.filter(function(x){return x.id!==id;});},260);},4200);}
+    function fmt(n){var num=Number(n);if(isNaN(num))return'0.00';return num.toLocaleString('en-US',{minimumFractionDigits:2,maximumFractionDigits:2});}
+    function sgn(n,d){if(n===null||n===undefined||n===''||isNaN(Number(n)))return'—';var x=Number(n);return(x>=0?'+':'')+x.toFixed(d);}
+    function clamp(v){return Math.max(0,Math.min(100,v));}
+    function num(v){if(v===null||v===undefined||v==='')return null;var n=Number(v);return isFinite(n)?n:null;}
+
+    var lastBackupDisplay=computed(function(){if(!lastBackup.value)return'Never';var d=new Date(lastBackup.value);return(d.getMonth()+1)+'/'+d.getDate()+' '+d.getHours()+':'+String(d.getMinutes()).padStart(2,'0');});
+    var showBackupReminder=computed(function(){if(!openPos.value.length&&!hist.value.length)return false;if(!lastBackup.value)return hist.value.length>0;return(Date.now()-lastBackup.value)>7*86400000;});
+
+    function go(t){
+      tab.value=t;menuOpen.value=false;
+      if(t==='tsla'&&apiKey.value&&!tslaQuote.value&&!tslaLoading.value)fetchTsla(false);
     }
 
-    ReactDOM.createRoot(document.getElementById("root")).render(<App />);
-  </script>
+    /* ---------- positions ---------- */
+    function totalQty(p){if(p.lots&&p.lots.length>0)return p.lots.reduce(function(s,l){return s+l.qty;},0);return p.qty||0;}
+    function avgCost(p){if(p.lots&&p.lots.length>0){var tc=p.lots.reduce(function(s,l){return s+l.price*l.qty;},0);var tq=p.lots.reduce(function(s,l){return s+l.qty;},0);return tq>0?tc/tq:0;}return p.entry||0;}
+    function unrealized(p){return(p.currentPrice?p.currentPrice-avgCost(p):0)*totalQty(p);}
+    function pct(p){var ac=avgCost(p);return(p.currentPrice&&ac>0)?((p.currentPrice-ac)/ac*100):0;}
+    function isTpTriggered(p){return p.tp&&p.currentPrice&&p.currentPrice>=p.tp;}
+    function isSlTriggered(p){return p.sl&&p.currentPrice&&p.currentPrice<=p.sl;}
+    function alertClass(p){if(isTpTriggered(p))return'alert-tp';if(isSlTriggered(p))return'alert-sl';return'';}
+    function tpSlBar(p){if(!p.currentPrice)return'display:none';var sl=p.sl||0,tp=p.tp||0,cur=p.currentPrice,ac=avgCost(p);var lo=sl||(ac*0.9),hi=tp||(ac*1.1);if(hi<=lo)return'display:none';var c=Math.max(0,Math.min(100,(cur-lo)/(hi-lo)*100));return'position:absolute;top:0;bottom:0;left:0;right:'+(100-c)+'%;border-radius:99px;transition:right .5s;background:'+(cur>=ac?'var(--green)':'var(--red)');}
+
+    var sortedPos=computed(function(){var arr=openPos.value.slice();if(sortBy.value==='pct-desc')arr.sort(function(a,b){return pct(b)-pct(a);});else if(sortBy.value==='pct-asc')arr.sort(function(a,b){return pct(a)-pct(b);});else if(sortBy.value==='value-desc')arr.sort(function(a,b){return(b.currentPrice||avgCost(b))*totalQty(b)-(a.currentPrice||avgCost(a))*totalQty(a);});else if(sortBy.value==='pnl-desc')arr.sort(function(a,b){return unrealized(b)-unrealized(a);});return arr;});
+    var totalValue=computed(function(){return openPos.value.reduce(function(s,p){return s+(p.currentPrice||avgCost(p))*totalQty(p);},0);});
+
+    /* ---------- 年度 / 月度損益 ---------- */
+    function hTs(h){return h.closedTs||h.id||0;}
+    function hYear(h){return h.closedYear||new Date(hTs(h)).getFullYear();}
+    function hMonth(h){return h.closedMonth||(new Date(hTs(h)).getMonth()+1);}
+    function sumPnl(arr){return arr.reduce(function(s,h){return s+h.pnl;},0);}
+    function winPct(arr){if(!arr.length)return 0;return arr.filter(function(h){return h.pnl>0;}).length/arr.length*100;}
+    function pnlOf(y,m){return sumPnl(hist.value.filter(function(h){return hYear(h)===y&&hMonth(h)===m;}));}
+
+    var availableYears=computed(function(){var set={};set[NOW.getFullYear()]=true;hist.value.forEach(function(h){set[hYear(h)]=true;});return Object.keys(set).map(Number).sort(function(a,b){return b-a;});});
+    var yearHist=computed(function(){return hist.value.filter(function(h){return hYear(h)===selYear.value;});});
+    var yearPnl=computed(function(){return sumPnl(yearHist.value);});
+    var yearWin=computed(function(){return winPct(yearHist.value);});
+    var allTimePnl=computed(function(){return sumPnl(hist.value);});
+    var monthPnls=computed(function(){var a=[];for(var i=0;i<12;i++)a.push(0);yearHist.value.forEach(function(h){a[hMonth(h)-1]+=h.pnl;});return a;});
+    var monthCounts=computed(function(){var a=[];for(var i=0;i<12;i++)a.push(0);yearHist.value.forEach(function(h){a[hMonth(h)-1]+=1;});return a;});
+    var maxAbsMonth=computed(function(){var m=1;monthPnls.value.forEach(function(v){if(Math.abs(v)>m)m=Math.abs(v);});return m;});
+    var monthHist=computed(function(){return yearHist.value.filter(function(h){return hMonth(h)===selMonth.value;}).sort(function(a,b){return hTs(b)-hTs(a);});});
+    var monthPnl=computed(function(){return monthPnls.value[selMonth.value-1]||0;});
+    var monthWin=computed(function(){return winPct(monthHist.value);});
+    var prevMonthPnl=computed(function(){if(selMonth.value>1)return monthPnls.value[selMonth.value-2]||0;return pnlOf(selYear.value-1,12);});
+    var monthDelta=computed(function(){return monthPnl.value-prevMonthPnl.value;});
+    var ytdPnl=computed(function(){return monthPnls.value.slice(0,selMonth.value).reduce(function(s,v){return s+v;},0);});
+    var yearSummaries=computed(function(){return availableYears.value.map(function(y){var arr=hist.value.filter(function(h){return hYear(h)===y;});return{year:y,pnl:sumPnl(arr),trades:arr.length,win:winPct(arr)};});});
+
+    function pickYear(y){
+      selYear.value=y;
+      if(y===NOW.getFullYear()){selMonth.value=NOW.getMonth()+1;return;}
+      var last=0;hist.value.forEach(function(h){if(hYear(h)===y&&hMonth(h)>last)last=hMonth(h);});
+      selMonth.value=last||12;
+    }
+    function barStyle(m){
+      var v=monthPnls.value[m-1];
+      if(!v)return'display:none';
+      var h=Math.max(2,Math.abs(v)/maxAbsMonth.value*22);
+      if(v>0)return'bottom:24px;height:'+h+'px;background:var(--green)';
+      return'top:24px;height:'+h+'px;background:var(--red)';
+    }
+    function shortPnl(v,cnt){
+      if(!cnt)return'–';
+      var a=Math.abs(v);var s=a>=1000?(a/1000).toFixed(1)+'k':a.toFixed(0);
+      return(v<0?'-':'+')+s;
+    }
+
+    /* ---------- TSLA 區間分析 ---------- */
+    var fibRatios=[{r:1,l:'52W 高'},{r:0.786,l:'區間 78.6%'},{r:0.618,l:'區間 61.8%'},{r:0.5,l:'區間 50%'},{r:0.382,l:'區間 38.2%'},{r:0.236,l:'區間 23.6%'},{r:0,l:'52W 低'}];
+    var fibTickPos=[23.6,38.2,50,61.8,78.6];
+
+    var tP=computed(function(){return tslaQuote.value?tslaQuote.value.c:null;});
+    var tDayPos=computed(function(){var q=tslaQuote.value;if(!q||!(q.h>q.l))return null;return clamp((q.c-q.l)/(q.h-q.l)*100);});
+    var t52=computed(function(){
+      var m=tslaMetric.value,p=tP.value;
+      if(!m||!m.hi52||!m.lo52||!p||!(m.hi52>m.lo52))return null;
+      var rng=m.hi52-m.lo52;
+      return{hi:m.hi52,lo:m.lo52,rng:rng,pos:clamp((p-m.lo52)/rng*100),fromHi:(p-m.hi52)/m.hi52*100,fromLo:(p-m.lo52)/m.lo52*100};
+    });
+    var tZone=computed(function(){
+      var z=t52.value;if(!z)return null;var p=z.pos;
+      if(p<20)return{label:'低檔區',color:'#60A5FA',hint:'貼近 52 週低點。等止跌訊號出現再說，不接刀。'};
+      if(p<40)return{label:'偏低區',color:'#60A5FA',hint:'在低檔反彈區。觀察能否站回區間 50% 中線。'};
+      if(p<60)return{label:'中段區',color:'#D4A853',hint:'區間中段，方向不明。等突破或回踩支撐再動。'};
+      if(p<80)return{label:'偏高區',color:'#D4A853',hint:'走勢偏強但離低點已遠。不追，等回踩。'};
+      return{label:'高檔區',color:'#EF4444',hint:'貼近 52 週高點，追高風險大。等回踩再評估。'};
+    });
+    var tReturns=computed(function(){
+      var m=tslaMetric.value;if(!m)return[];
+      var list=[{k:'5D',v:m.r5d},{k:'MTD',v:m.rMtd},{k:'13W',v:m.r13w},{k:'26W',v:m.r26w},{k:'YTD',v:m.rYtd},{k:'52W',v:m.r52w}];
+      return list.filter(function(x){return x.v!==null;});
+    });
+    var tLevels=computed(function(){
+      var p=tP.value;if(!p)return[];
+      var list=[];var z=t52.value;
+      if(z){fibRatios.forEach(function(f){list.push({key:'f'+f.r,label:f.l,price:z.lo+z.rng*f.r,kind:'fib'});});}
+      tslaLevels.value.forEach(function(lv){list.push({key:'c'+lv.id,id:lv.id,label:lv.label||(lv.type==='support'?'自訂支撐':'自訂壓力'),price:lv.price,kind:lv.type});});
+      list.forEach(function(l){l.dist=(l.price-p)/p*100;l.above=l.price>p;});
+      list.sort(function(a,b){return b.price-a.price;});
+      return list;
+    });
+    var tNextSup=computed(function(){var l=tLevels.value.filter(function(x){return!x.above;});return l.length?l[0]:null;});
+    var tNextRes=computed(function(){var l=tLevels.value.filter(function(x){return x.above;});return l.length?l[l.length-1]:null;});
+    var tRows=computed(function(){
+      var p=tP.value;if(!p)return[];
+      var rows=tLevels.value.slice();
+      rows.push({key:'now',kind:'now',label:'現價',price:p,dist:0});
+      rows.sort(function(a,b){return b.price-a.price;});
+      return rows;
+    });
+    var tMy=computed(function(){
+      var ps=openPos.value.filter(function(p){return p.ticker==='TSLA';});
+      if(!ps.length)return null;
+      var q=0,c=0;ps.forEach(function(p){var n=totalQty(p);q+=n;c+=avgCost(p)*n;});
+      var avg=q>0?c/q:0,p=tP.value,z=t52.value;
+      return{qty:q,avg:avg,pnl:p?(p-avg)*q:null,pct:(p&&avg>0)?(p-avg)/avg*100:null,pos:(z&&avg>0)?clamp((avg-z.lo)/z.rng*100):null};
+    });
+    function labelPos(pos){
+      if(pos<14)return'left:'+pos+'%;transform:translateX(-8px)';
+      if(pos>86)return'left:'+pos+'%;transform:translateX(calc(-100% + 8px))';
+      return'left:'+pos+'%;transform:translateX(-50%)';
+    }
+    function lvTagText(k){return k==='fib'?'FIB':(k==='support'?'支撐':'壓力');}
+    function lvTagStyle(k){
+      if(k==='support')return'background:rgba(96,165,250,.15);color:#60A5FA';
+      if(k==='resist')return'background:rgba(239,68,68,.15);color:#EF4444';
+      return'background:rgba(212,168,83,.15);color:#D4A853';
+    }
+    function fetchTsla(quiet){
+      if(!apiKey.value)return;
+      if(!quiet)tslaLoading.value=true;
+      var base='https://finnhub.io/api/v1/';
+      var pQuote=fetch(base+'quote?symbol=TSLA&token='+apiKey.value).then(function(r){return r.json();});
+      var pMetric=(quiet&&tslaMetric.value)?Promise.resolve(null):fetch(base+'stock/metric?symbol=TSLA&metric=all&token='+apiKey.value).then(function(r){return r.json();}).catch(function(){return null;});
+      Promise.all([pQuote,pMetric]).then(function(res){
+        var q=res[0],m=res[1];
+        if(q&&q.c){tslaQuote.value={c:q.c,d:q.d,dp:q.dp,h:q.h,l:q.l,o:q.o,pc:q.pc};}
+        else if(!quiet){toast('TSLA 報價讀取失敗，請確認 API Key','warn');}
+        if(m&&m.metric){
+          var x=m.metric;
+          tslaMetric.value={hi52:num(x['52WeekHigh']),lo52:num(x['52WeekLow']),hiDate:x['52WeekHighDate']||'',loDate:x['52WeekLowDate']||'',r5d:num(x['5DayPriceReturnDaily']),rMtd:num(x['monthToDatePriceReturnDaily']),r13w:num(x['13WeekPriceReturnDaily']),r26w:num(x['26WeekPriceReturnDaily']),rYtd:num(x['yearToDatePriceReturnDaily']),r52w:num(x['52WeekPriceReturnDaily'])};
+        }
+        tslaUpdated.value=new Date().toLocaleString('zh-TW',{month:'numeric',day:'numeric',hour:'2-digit',minute:'2-digit'});
+        tslaLoading.value=false;
+      }).catch(function(e){console.error(e);tslaLoading.value=false;if(!quiet)toast('TSLA 讀取失敗','warn');});
+    }
+    function addLevel(){
+      var pr=Number(lvForm.value.price);
+      if(!lvForm.value.price||isNaN(pr)||pr<=0){lvErr.value='請輸入有效價格';return;}
+      tslaLevels.value.push({id:Date.now(),label:(lvForm.value.label||'').trim(),price:pr,type:lvForm.value.type});
+      localStorage.setItem(KTL,JSON.stringify(tslaLevels.value));
+      lvForm.value={label:'',price:'',type:lvForm.value.type};lvErr.value='';
+      toast('價位已加入','info');
+    }
+    function removeLevel(id){
+      tslaLevels.value=tslaLevels.value.filter(function(l){return l.id!==id;});
+      localStorage.setItem(KTL,JSON.stringify(tslaLevels.value));
+    }
+
+    /* ---------- 市場數據 ---------- */
+    function notifyOnce(key,msg,type){if(alerted[key])return;alerted[key]=true;toast(msg,type);}
+    function fetchMarket(){
+      if(!apiKey.value)return;fetching.value=true;
+      var unique=Array.from(new Set(openPos.value.map(function(p){return p.ticker;})));
+      var syms=indices.value.map(function(i){return i.symbol;}).concat(unique);
+      Promise.all(syms.map(function(s){return fetch('https://finnhub.io/api/v1/quote?symbol='+s+'&token='+apiKey.value).then(function(r){return r.json();});}))
+      .then(function(results){
+        indices.value.forEach(function(ix,i){if(results[i]&&results[i].c){ix.price=results[i].c;ix.change=results[i].dp;}});
+        var off=indices.value.length;
+        openPos.value.forEach(function(p){var si=unique.indexOf(p.ticker);if(si!==-1&&results[off+si]&&results[off+si].c)p.currentPrice=results[off+si].c;});
+        save();
+        openPos.value.forEach(function(p){
+          if(pct(p)>=3&&!isTpTriggered(p))notifyOnce(p.id+'p3',p.ticker+' 已獲利 '+pct(p).toFixed(1)+'%','success');
+          if(isTpTriggered(p))notifyOnce(p.id+'tp',p.ticker+' 已達停利 $'+p.tp,'success');
+          if(isSlTriggered(p))notifyOnce(p.id+'sl',p.ticker+' 觸及停損 $'+p.sl,'warn');
+        });
+        fetching.value=false;
+      }).catch(function(e){console.error(e);fetching.value=false;});
+    }
+    function fetchAll(){fetchMarket();if(tab.value==='tsla')fetchTsla(false);}
+
+    /* ---------- 持倉操作 ---------- */
+    function vPos(val,lbl){if(val===''||val===null||val===undefined)return lbl+'不能為空';var n=Number(val);if(isNaN(n))return'請輸入有效數字';if(n<=0)return lbl+'必須大於 0';return'';}
+    function openEntryModal(){eForm.value={ticker:'',price:'',qty:'',tp:'',sl:''};eErrors.value={ticker:'',price:'',qty:''};eModal.value.show=true;}
+    function doEntry(){
+      var tk=(eForm.value.ticker||'').toUpperCase().trim();
+      eErrors.value.ticker=tk?'':'請輸入代號';eErrors.value.price=vPos(eForm.value.price,'價格');eErrors.value.qty=vPos(eForm.value.qty,'股數');
+      if(eErrors.value.ticker||eErrors.value.price||eErrors.value.qty)return;
+      var lot={price:Number(eForm.value.price),qty:Number(eForm.value.qty),date:new Date().toLocaleDateString('zh-TW')};
+      openPos.value.push({id:Date.now(),ticker:tk,entry:Number(eForm.value.price),currentPrice:null,qty:Number(eForm.value.qty),lots:[lot],tp:eForm.value.tp?Number(eForm.value.tp):null,sl:eForm.value.sl?Number(eForm.value.sl):null});
+      save();eModal.value.show=false;toast(tk+' 已新增','success');
+    }
+    function openAddLotModal(p){var ac=avgCost(p).toFixed(2);addLotModal.value={show:true,targetId:p.id,ticker:p.ticker,currentQty:totalQty(p),currentAvg:ac,lots:p.lots?p.lots.slice():[{price:p.entry,qty:p.qty,date:''}]};addLotForm.value={price:'',qty:''};addLotErrors.value={price:'',qty:''};}
+    function doAddLot(){
+      addLotErrors.value.price=vPos(addLotForm.value.price,'價格');addLotErrors.value.qty=vPos(addLotForm.value.qty,'股數');
+      if(addLotErrors.value.price||addLotErrors.value.qty)return;
+      var p=openPos.value.find(function(x){return x.id===addLotModal.value.targetId;});if(!p)return;
+      if(!p.lots)p.lots=[{price:p.entry,qty:p.qty,date:''}];
+      p.lots.push({price:Number(addLotForm.value.price),qty:Number(addLotForm.value.qty),date:new Date().toLocaleDateString('zh-TW')});
+      p.entry=avgCost(p);p.qty=totalQty(p);save();addLotModal.value.show=false;toast(p.ticker+' 加倉完成，均攤 $'+avgCost(p).toFixed(2),'success');
+    }
+    var newAvgCostPreview=computed(function(){var m=addLotModal.value;if(!m.show||!addLotForm.value.price||!addLotForm.value.qty)return'0.00';var ec=m.lots.reduce(function(s,l){return s+l.price*l.qty;},0);var eq=m.lots.reduce(function(s,l){return s+l.qty;},0);var tq=eq+addLotForm.value.qty;return tq>0?((ec+addLotForm.value.price*addLotForm.value.qty)/tq).toFixed(2):'0.00';});
+    function openEditModal(p){editModal.value={show:true,targetId:p.id,ticker:p.ticker};editForm.value={tp:p.tp||'',sl:p.sl||''};}
+    function doEdit(){var p=openPos.value.find(function(x){return x.id===editModal.value.targetId;});if(!p)return;p.tp=editForm.value.tp?Number(editForm.value.tp):null;p.sl=editForm.value.sl?Number(editForm.value.sl):null;save();editModal.value.show=false;toast('提醒已更新','info');}
+    function doDeletePos(){if(!confirm('確定刪除？'))return;openPos.value=openPos.value.filter(function(x){return x.id!==editModal.value.targetId;});save();editModal.value.show=false;toast('持倉已刪除','warn');}
+    function openExitModal(p){var ac=avgCost(p).toFixed(2);exitModal.value={show:true,targetId:p.id,ticker:p.ticker,qty:totalQty(p),avgCost:ac};exitForm.value={price:'',qty:''};exitErrors.value={price:'',qty:''};}
+    var exitPv=computed(function(){var m=exitModal.value;if(!m.show||!exitForm.value.price||!exitForm.value.qty)return 0;return(exitForm.value.price-parseFloat(m.avgCost))*Math.min(exitForm.value.qty,m.qty);});
+    var exitPvPct=computed(function(){var ac=parseFloat(exitModal.value.avgCost)||0;if(!ac||!exitForm.value.price)return 0;return(exitForm.value.price-ac)/ac*100;});
+    function doExit(){
+      exitErrors.value.price=vPos(exitForm.value.price,'賣出價');exitErrors.value.qty=vPos(exitForm.value.qty,'股數');
+      if(exitErrors.value.price||exitErrors.value.qty)return;
+      var p=openPos.value.find(function(x){return x.id===exitModal.value.targetId;});if(!p)return;
+      var ac=avgCost(p),q=Math.min(Number(exitForm.value.qty),totalQty(p)),pnl=(Number(exitForm.value.price)-ac)*q,now=new Date();
+      hist.value.push({id:Date.now(),ticker:p.ticker,entry:ac,exit:Number(exitForm.value.price),qty:q,pnl:pnl,closedYear:now.getFullYear(),closedMonth:now.getMonth()+1,closedDate:now.toLocaleDateString('zh-TW'),closedTs:now.getTime()});
+      var remaining=q,newLots=[],lots=p.lots?p.lots.slice():[{price:p.entry,qty:totalQty(p),date:''}];
+      for(var i=0;i<lots.length;i++){if(remaining<=0){newLots.push(lots[i]);continue;}if(lots[i].qty<=remaining){remaining-=lots[i].qty;}else{newLots.push({price:lots[i].price,qty:lots[i].qty-remaining,date:lots[i].date});remaining=0;}}
+      p.lots=newLots;p.qty=totalQty(p);p.entry=p.lots.length>0?avgCost(p):0;
+      if(p.qty<=0||p.lots.length===0)openPos.value=openPos.value.filter(function(x){return x.id!==p.id;});
+      save();exitModal.value.show=false;
+      selYear.value=now.getFullYear();selMonth.value=now.getMonth()+1;
+      toast(p.ticker+' 結清 '+(pnl>=0?'+':'')+'$'+fmt(pnl),pnl>=0?'success':'warn');
+    }
+
+    /* ---------- 資料管理 ---------- */
+    function clearAll(){if(!confirm('確定清空所有持倉與交易紀錄？'))return;openPos.value=[];hist.value=[];localStorage.removeItem(KO);localStorage.removeItem(KH);calcStor();}
+    function exportData(){
+      var blob=new Blob([JSON.stringify({open:openPos.value,history:hist.value,apiKey:apiKey.value,tslaLevels:tslaLevels.value},null,2)],{type:'application/json'});
+      var a=document.createElement('a');a.href=URL.createObjectURL(blob);a.download='M400_'+new Date().toISOString().slice(0,10)+'.json';a.click();
+      lastBackup.value=Date.now();localStorage.setItem(KB,String(lastBackup.value));toast('備份已導出','success');
+    }
+    function importData(e){
+      var reader=new FileReader();
+      reader.onload=function(ev){try{var d=JSON.parse(ev.target.result);openPos.value=d.open||[];hist.value=d.history||[];if(d.tslaLevels)localStorage.setItem(KTL,JSON.stringify(d.tslaLevels));if(d.apiKey){apiKey.value=d.apiKey;localStorage.setItem(KA,d.apiKey);}save();location.reload();}catch(err){alert('導入失敗，請確認檔案格式');}};
+      reader.readAsText(e.target.files[0]);
+    }
+    function saveKey(){apiKey.value=tempKey.value;localStorage.setItem(KA,apiKey.value);location.reload();}
+
+    onMounted(function(){
+      var so=localStorage.getItem(KO),sh=localStorage.getItem(KH),sa=localStorage.getItem(KA),sb=localStorage.getItem(KB),sl=localStorage.getItem(KTL);
+      try{if(so)openPos.value=JSON.parse(so);}catch(e){}
+      try{if(sh)hist.value=JSON.parse(sh);}catch(e){}
+      try{if(sl)tslaLevels.value=JSON.parse(sl);}catch(e){}
+      if(sa){apiKey.value=sa;tempKey.value=sa;}
+      if(sb){lastBackup.value=parseInt(sb)||0;}
+      if(apiKey.value)fetchMarket();
+      calcStor();
+      setInterval(function(){fetchMarket();if(tab.value==='tsla')fetchTsla(true);},60000);
+    });
+
+    return{
+      tab,menuOpen,fetching,selYear,selMonth,openPos,hist,apiKey,tempKey,storageUsage,toasts,indices,sortBy,sortOptions,
+      eModal,eForm,eErrors,addLotModal,addLotForm,addLotErrors,editModal,editForm,exitModal,exitForm,exitErrors,
+      go,openEntryModal,doEntry,openAddLotModal,doAddLot,openEditModal,doEdit,doDeletePos,openExitModal,doExit,
+      clearAll,exportData,importData,saveKey,fetchAll,
+      fmt,sgn,totalQty,avgCost,unrealized,pct,isTpTriggered,isSlTriggered,alertClass,tpSlBar,sortedPos,totalValue,
+      newAvgCostPreview,exitPv,exitPvPct,lastBackupDisplay,showBackupReminder,
+      availableYears,yearHist,yearPnl,yearWin,allTimePnl,monthPnls,monthCounts,monthHist,monthPnl,monthWin,prevMonthPnl,monthDelta,ytdPnl,yearSummaries,pickYear,barStyle,shortPnl,
+      tslaQuote,tslaMetric,tslaLoading,tslaUpdated,tslaLevels,lvForm,lvErr,fetchTsla,addLevel,removeLevel,
+      tDayPos,t52,tZone,tReturns,tNextSup,tNextRes,tRows,tMy,fibTickPos,labelPos,lvTagText,lvTagStyle
+    };
+  }}).mount('#app');
+})();
+</script>
 </body>
 </html>
